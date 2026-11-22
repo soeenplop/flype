@@ -55,8 +55,8 @@ struct PrivacyView: View {
                 "Flype zeigt keine Werbung, erstellt keine Profile und gibt deine Daten nicht an Werbepartner weiter.")
             #if os(iOS)
                 item(
-                    "Keine Aufzeichnung beim Tippen",
-                    "Flype speichert deine Eingaben nicht, mit einer Ausnahme: Wörter, die Flype noch nicht kennt, zählt es auf diesem Gerät. Korrigierst du ein gewischtes Wort zweimal gleich oder tippst du ein unbekanntes Wort dreimal, kommt es in „Deine Wörter“. Dort kannst du es löschen, und mit Konto wird es wie deine anderen Wörter synchronisiert. Gezählte Wörter verlassen das Gerät nicht und verfallen nach 30 Tagen. Beim Start einer Transkription liest Flype bis zu 200 Zeichen vor und nach dem Cursor, damit der Text zum Satz passt. Sie werden danach gelöscht und gehen nur bei „Bereinigt“ an einen Server."
+                    "Daten der Tastatur",
+                    "Die Tastatur merkt sich bis zu 30 zuletzt verwendete Emojis. Mit vollem Zugriff und einem Konto wird diese Liste synchronisiert. Wörter, die Flype noch nicht kennt, zählt es auf diesem Gerät. Korrigierst du ein gewischtes Wort zweimal gleich oder tippst du ein unbekanntes Wort dreimal, kommt es in „Deine Wörter“. Dort kannst du es löschen, und mit Konto wird es wie deine anderen Wörter synchronisiert. Gezählte Wörter verlassen das Gerät nicht und verfallen nach 30 Tagen. Beim Start einer Transkription liest Flype bis zu 200 Zeichen vor und nach dem Cursor, damit der Text zum Satz passt. Sie werden danach gelöscht und gehen nur bei „Bereinigt“ an einen Server."
                 )
                 item(
                     "Automatisches Einfügen",

@@ -22,6 +22,12 @@ begin
     a || '{"dictationKey":1.5}'::jsonb,
     a || '{"dictationKey":53}'::jsonb,
     a || '{"dictationKey":57}'::jsonb,
+    a || '{"recentEmoji":"🙂"}'::jsonb,
+    a || '{"recentEmoji":null}'::jsonb,
+    a || '{"recentEmoji":[null]}'::jsonb,
+    a || '{"recentEmoji":[42]}'::jsonb,
+    a || '{"recentEmoji":["plain text"]}'::jsonb,
+    a || '{"recentEmoji":["🙂","🙂"]}'::jsonb,
     a || '{"dictationMode":"unknown"}'::jsonb,
     a || '{"applyDictionary":"true"}'::jsonb,
     a || '{"dictationLanguage":"xx"}'::jsonb,
@@ -56,6 +62,10 @@ begin
   if result->>'applied' <> 'true' or result->'settings'->>'dictationKey' <> '96' then raise exception 'Dictation key not saved'; end if;
   result := public.flype_write_settings(6, jsonb_set(a,'{dictationLanguage}','"fr"') || '{"speechProvider":"apple"}'::jsonb);
   if result->>'applied' <> 'true' or result->'settings'->>'dictationKey' <> '96' then raise exception 'Legacy client reset dictation key'; end if;
+  result := public.flype_write_settings(7, a || '{"recentEmoji":["👨‍👩‍👧‍👦","🇩🇪","1️⃣"]}'::jsonb);
+  if result->>'applied' <> 'true' or result->'settings'->'recentEmoji' <> '["👨‍👩‍👧‍👦","🇩🇪","1️⃣"]'::jsonb then raise exception 'Emoji history not saved'; end if;
+  result := public.flype_write_settings(8, jsonb_set(a,'{dictationLanguage}','"fr"'));
+  if result->>'applied' <> 'true' or result->'settings'->'recentEmoji' <> '["👨‍👩‍👧‍👦","🇩🇪","1️⃣"]'::jsonb then raise exception 'Legacy client reset emoji history'; end if;
 end $$;
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000002',false);
 do $$ begin

@@ -6,6 +6,7 @@ import UIKit
 final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     var onSelect: ((String) -> Void)?
     var onLetters: (() -> Void)?
+    var recentEmoji: (() -> [String])?
     let deleteButton = UIButton(type: .system)
     /// Devices without the system's own switcher need a way to the next keyboard here too.
     let globeButton = UIButton(type: .system)
@@ -94,7 +95,7 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
     /// Loads the recently used emoji again and starts at the first page, as the native keyboard does.
     func reload() {
         recentIsStale = false
-        pages = EmojiCatalog.pages()
+        pages = EmojiCatalog.pages(recentEmoji: recentEmoji?() ?? [])
         rebuildCategoryButtons()
         grid.reloadData()
         layoutIfNeeded()
@@ -115,7 +116,7 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
 
     private func updateRecent(keepingPosition: Bool) {
         recentIsStale = false
-        let updated = EmojiCatalog.pages()
+        let updated = EmojiCatalog.pages(recentEmoji: recentEmoji?() ?? [])
         guard updated.map(\.emoji) != pages.map(\.emoji) else { return }
         let anchor = shownCategory
         let before = anchor.flatMap(start(of:))

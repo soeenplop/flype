@@ -69,11 +69,13 @@ public struct AccountSyncCache: Codable {
     }
     public mutating func recoverSwitch(
         store: PersonalDictionaryStore?, defaults: UserDefaults = .standard,
-        languageDefaults: UserDefaults = FlypePreferences.defaults, url: URL = AccountSyncCache.url
+        languageDefaults: UserDefaults = FlypePreferences.defaults, url: URL = AccountSyncCache.url,
+        replaceRecentEmoji: ([String]) throws -> Void
     ) throws {
         guard let pending else { return }
         guard let store else { throw PersonalDictionaryStore.Failure.unavailable }
         try store.replace(entries: pending.entries)
+        try replaceRecentEmoji(pending.settings?.recentEmoji ?? [])
         pending.settings?.apply(defaults: defaults, languageDefaults: languageDefaults)
         active = pending.account
         self.pending = nil

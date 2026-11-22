@@ -154,6 +154,23 @@ final class SettingsSyncTests: XCTestCase {
         XCTAssertEqual(merged.dictationLanguage, .fr)
         XCTAssertEqual(merged.interfaceLanguage, .es)
     }
+    func testRecentEmojiMergePreservesConcurrentSelectionsAndExistingHistory() throws {
+        var base = SyncedSettings()
+        base.recentEmoji = ["🐶", "🐱", "🎉"]
+        var local = base
+        local.recentEmoji = ["🐱", "🐶", "🎉"]
+        var remote = base
+        remote.recentEmoji = ["🙂", "🐶", "🐱", "🎉"]
+        let merged = try SettingsMerge.merge(base: base, local: local, remote: remote)
+        XCTAssertEqual(merged.recentEmoji, ["🐱", "🙂", "🐶", "🎉"])
+        XCTAssertEqual(
+            try SettingsMerge.merge(base: nil, local: SyncedSettings(), remote: remote).recentEmoji, remote.recentEmoji)
+        XCTAssertEqual(
+            try SettingsMerge.merge(base: base, local: local, remote: SyncedSettings()).recentEmoji, local.recentEmoji)
+        let values = (0..<RecentEmoji.limit + 1).map(String.init)
+        let latest = try XCTUnwrap(values.last)
+        XCTAssertEqual(RecentEmoji.combined([latest] + values), [latest] + values.prefix(RecentEmoji.limit - 1))
+    }
     func testConflictingLanguageChangesPreserveBothInputs() {
         let base = SyncedSettings()
         var local = base
@@ -249,19 +266,28 @@ final class SettingsSyncTests: XCTestCase {
             defaults.removePersistentDomain(forName: suite)
         }
         let store = PersonalDictionaryStore(directory: directory.appendingPathComponent("words"))
+        let emojiStore = RecentEmojiStore(directory: directory.appendingPathComponent("emoji"))
         let url = directory.appendingPathComponent("cache.json")
         var cache = AccountSyncCache()
         let words = [PersonalDictionaryEntry(spelling: "Recovered")]
-        let settings = SyncedSettings(dictationLanguage: .it)
+        var settings = SyncedSettings(dictationLanguage: .it)
+        settings.recentEmoji = ["🐶"]
         cache.pending = .init(account: "account-b", entries: words, settings: settings)
         try cache.save(to: url)
         cache = try AccountSyncCache.load(from: url)
-        try cache.recoverSwitch(store: store, defaults: defaults, languageDefaults: defaults, url: url)
+        try emojiStore.withHistory { _, save in
+            try cache.recoverSwitch(
+                store: store, defaults: defaults, languageDefaults: defaults, url: url, replaceRecentEmoji: save)
+        }
         XCTAssertEqual(try store.snapshot().entries, words)
-        XCTAssertEqual(SyncedSettings.current(defaults: defaults, languageDefaults: defaults), settings)
+        var restored = SyncedSettings.current(defaults: defaults, languageDefaults: defaults)
+        restored.recentEmoji = try emojiStore.withHistory { emoji, _ in emoji }
+        XCTAssertEqual(restored, settings)
         XCTAssertEqual(cache.active, "account-b")
         XCTAssertNil(try AccountSyncCache.load(from: url).pending)
-        try cache.recoverSwitch(store: store, defaults: defaults, languageDefaults: defaults, url: url)
+        try cache.recoverSwitch(store: store, defaults: defaults, languageDefaults: defaults, url: url) { _ in
+            XCTFail("A completed switch must leave the emoji history alone")
+        }
         XCTAssertEqual(try store.snapshot().entries, words)
     }
 }

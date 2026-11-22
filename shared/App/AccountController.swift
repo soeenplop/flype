@@ -38,6 +38,7 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
     private var cache = AccountSyncCache()
     private var cacheReady = false
     private var subscriptions: Set<AnyCancellable> = []
+    private var emojiObservation: SessionSignalObservation?
     private var scheduledSync: Task<Void, Never>?
     private var syncAgain = false
     private var observedSettings = SyncedSettings.current()
@@ -52,7 +53,11 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
         super.init()
         do {
             cache = try AccountSyncCache.load()
-            try cache.recoverSwitch(store: store)
+            if cache.pending != nil {
+                try RecentEmojiStore.shared().withHistory { _, save in
+                    try cache.recoverSwitch(store: store, replaceRecentEmoji: save)
+                }
+            }
             session = try CredentialVault.read()
             if cache.active != session?.user.id.uuidString {
                 try switchAccount(to: session?.user.id.uuidString, importGuest: false)
@@ -71,6 +76,7 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
                 self.scheduleSync()
             }.store(in: &subscriptions)
         #if os(iOS)
+            emojiObservation = SessionSignal.recentEmoji.observe { [weak self] in self?.scheduleSync() }
             // Starts listening for App Store transactions right away, as StoreKit expects.
             _ = appStore
         #endif
@@ -411,8 +417,9 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
 
     private func syncSettings(session: CloudSession, operation: UUID) async throws -> Bool {
         let account = session.user.id.uuidString
+        let emojiStore = try RecentEmojiStore.shared()
         for _ in 0..<3 {
-            let local = SyncedSettings.current()
+            let local = try emojiStore.withHistory { emoji, _ in settings(with: emoji) }
             let remote = try await api.readSettings(token: session.accessToken)
             guard epoch == operation else { return false }
             let merged = try SettingsMerge.merge(
@@ -424,8 +431,12 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
             guard epoch == operation else { return false }
             if accepted.applied == false { continue }
             guard let settings = accepted.settings else { throw SupabaseAPI.Failure.unavailable }
-            let rebased = try SettingsMerge.merge(base: local, local: SyncedSettings.current(), remote: settings)
-            rebased.apply()
+            try emojiStore.withHistory { emoji, save in
+                let rebased = try SettingsMerge.merge(base: local, local: self.settings(with: emoji), remote: settings)
+                try save(rebased.recentEmoji ?? [])
+                rebased.apply()
+                if rebased.recentEmoji != settings.recentEmoji { scheduleSync() }
+            }
             cache.settingsBases[account] = settings
             try cache.save()
             return true
@@ -439,25 +450,38 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
         let operation = epoch
         defer { finishSyncing() }
         do {
-            let local = SyncedSettings.current()
+            let emojiStore = try RecentEmojiStore.shared()
+            let preferences = SyncedSettings.current()
+            var local = try emojiStore.withHistory { emoji, _ in settings(with: emoji) }
             let remote = try await api.readSettings(token: session.accessToken)
             guard epoch == operation else { return }
             let archiveID = UUID().uuidString
             cache.settingsArchives["conflict-local-" + archiveID] = local
             if let settings = remote.settings { cache.settingsArchives["conflict-remote-" + archiveID] = settings }
             try cache.save()
+            let recentEmoji = local.recentEmoji
+            let account = session.user.id.uuidString
+            local.recentEmoji = RecentEmoji.merge(
+                base: cache.settingsBases[account]?.recentEmoji, local: recentEmoji,
+                remote: remote.settings?.recentEmoji)
             let accepted =
                 useLocal
                 ? try await api.writeSettings(token: session.accessToken, revision: remote.revision, settings: local)
                 : remote
             guard epoch == operation, accepted.applied != false, let settings = accepted.settings else { return }
             // Do not overwrite an edit made while the explicit resolution was in flight.
-            guard SyncedSettings.current() == local else {
+            guard SyncedSettings.current() == preferences else {
                 message = "Deine Änderungen werden gleich erneut abgeglichen."
                 return
             }
-            settings.apply()
-            cache.settingsBases[session.user.id.uuidString] = settings
+            try emojiStore.withHistory { emoji, save in
+                let merged = RecentEmoji.merge(
+                    base: recentEmoji, local: self.settings(with: emoji).recentEmoji, remote: local.recentEmoji)
+                try save(merged ?? [])
+                settings.apply()
+                if merged != settings.recentEmoji { scheduleSync() }
+            }
+            cache.settingsBases[account] = settings
             try cache.save()
             settingsConflict = false
             message = nil
@@ -496,13 +520,19 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
     private func switchAccount(to account: String?, importGuest: Bool) throws {
         guard let store else { throw PersonalDictionaryStore.Failure.unavailable }
         let current = try store.snapshot().entries
-        let localSettings = SyncedSettings.current()
-        cache.stageSwitch(
-            to: account, currentEntries: current, currentSettings: localSettings, importGuest: importGuest)
-        try cache.save()
-        try cache.recoverSwitch(store: store)
+        try RecentEmojiStore.shared().withHistory { emoji, save in
+            cache.stageSwitch(
+                to: account, currentEntries: current, currentSettings: settings(with: emoji), importGuest: importGuest)
+            try cache.save()
+            try cache.recoverSwitch(store: store, replaceRecentEmoji: save)
+        }
         conflict = false
         settingsConflict = false
+    }
+    private func settings(with emoji: [String]) -> SyncedSettings {
+        var value = SyncedSettings.current()
+        value.recentEmoji = emoji.isEmpty ? nil : emoji
+        return value
     }
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         #if os(macOS)

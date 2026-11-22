@@ -9,6 +9,7 @@ public enum SessionSignal: String, Sendable {
     case command = "group.one.binda.flype.shared.command"
     /// The app changed the session phase or published a result.
     case state = "group.one.binda.flype.shared.state"
+    case recentEmoji = "group.one.binda.flype.shared.recentEmoji"
 
     public func post() { notify_post(rawValue) }
 

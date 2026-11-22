@@ -42,28 +42,35 @@ enum EmojiCatalog {
     }
 
     private static let recentKey = "recentEmoji"
-    private static let recentLimit = 30
 
     /// Every page with content, so the recent page only appears once something has been sent.
-    static func pages(defaults: UserDefaults = .standard) -> [Page] {
-        let recent = Page(category: .recent, emoji: recentEmoji(defaults: defaults))
+    static func pages(recentEmoji: [String]) -> [Page] {
+        let recent = Page(category: .recent, emoji: recentEmoji.filter(drawableEmoji.contains))
         return ([recent] + fixedPages).filter { !$0.emoji.isEmpty }
     }
 
-    static func remember(_ emoji: String, defaults: UserDefaults = .standard) {
-        var recent = recentEmoji(defaults: defaults)
-        recent.removeAll { $0 == emoji }
-        recent.insert(emoji, at: 0)
-        defaults.set(Array(recent.prefix(recentLimit)), forKey: recentKey)
-    }
-
-    static func recentEmoji(defaults: UserDefaults = .standard) -> [String] {
-        defaults.stringArray(forKey: recentKey) ?? []
+    static func recentEmoji(fullAccess: Bool, remembering emoji: String? = nil) -> [String] {
+        let local = UserDefaults.standard.stringArray(forKey: recentKey) ?? []
+        let selected = emoji.map { [$0] } ?? []
+        if fullAccess, let store = try? RecentEmojiStore.shared(),
+            let history = try? store.withHistory({ current, save in
+                let updated = RecentEmoji.combined(selected + local + current)
+                try save(updated)
+                return updated
+            })
+        {
+            if !local.isEmpty { UserDefaults.standard.removeObject(forKey: recentKey) }
+            return history
+        }
+        let updated = RecentEmoji.combined(selected + local)
+        if emoji != nil { UserDefaults.standard.set(updated, forKey: recentKey) }
+        return updated
     }
 
     private static let fixedPages: [Page] = Category.allCases.filter { $0 != .recent }.map { category in
         Page(category: category, emoji: category.allEmoji.filter(isDrawable).map(String.init))
     }
+    private static let drawableEmoji = Set(fixedPages.flatMap(\.emoji))
 
     private static func isDrawable(_ emoji: Character) -> Bool {
         if #available(iOS 26.4, *) { return true }

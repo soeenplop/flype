@@ -62,5 +62,5 @@ Keyboards from the App Store do not get the system's emoji key, so the iPhone la
 
 - The emoji and their order come from the Unicode list in `vendor/UnicodeEmoji`. `scripts/generate_emoji.py` turns it into `EmojiCatalog+Data.swift`. Skin tones are left out, since the native keyboard shows each emoji once.
 - Emoji newer than the system can draw are left out: Emoji 17.0 appears from iOS 26.4.
-- "Frequently used" holds the last 30 emoji sent from this keyboard. They are stored in the extension's own defaults, which works without full access and never leaves the device.
+- "Frequently used" holds up to 30 distinct emoji sent from this keyboard, most recent first. With Full Access the keyboard shares the list with the app, which syncs it for signed-in accounts. Without Full Access the keyboard keeps a local list. It merges that list into the shared history the next time the emoji panel is used with Full Access.
 - The grid sizes its cells from its height, four rows without the word row and five with it. A height change alone keeps a flow layout's cached sizes, so `EmojiGridLayout` asks for them again.

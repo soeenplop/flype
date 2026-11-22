@@ -48,6 +48,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     private var pending: DictationResult?
     private var refreshTimer: Timer?
     private var stateObservation: SessionSignalObservation?
+    private var emojiObservation: SessionSignalObservation?
     private var deleteTimer: Timer?
     private var letterKeys: [(KeyboardKeyButton, String)] = []
     private var shiftButtons: [KeyboardKeyButton] = []
@@ -221,6 +222,11 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         refresh()
         // The app signals phase changes and results, so they show without waiting for the timer.
         stateObservation = SessionSignal.state.observe { [weak self] in self?.refresh() }
+        if showsEmoji { emojiView.reload() }
+        emojiObservation = SessionSignal.recentEmoji.observe { [weak self] in
+            guard let self, self.showsEmoji, self.hasFullAccess else { return }
+            self.emojiView.refreshRecent()
+        }
         #if DEBUG
             KeyboardTouchDiagnostics.shared.logSystemGestures(from: view)
         #endif
@@ -239,6 +245,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         cancelSwipe()
         refreshTimer?.invalidate()
         stateObservation = nil
+        emojiObservation = nil
         deleteTimer?.invalidate()
         meterTimer?.invalidate()
     }
@@ -331,6 +338,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         ])
         emojiView.isHidden = true
         emojiView.onSelect = { [weak self] emoji in self?.typeEmoji(emoji) }
+        emojiView.recentEmoji = { [weak self] in EmojiCatalog.recentEmoji(fullAccess: self?.hasFullAccess == true) }
         emojiView.onLetters = { [weak self] in self?.setShowsEmoji(false) }
         emojiView.deleteButton.addAction(UIAction { [weak self] _ in self?.deleteCharacter() }, for: .touchUpInside)
         configureRepeatedDelete(on: emojiView.deleteButton)
@@ -1549,7 +1557,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         if correction?.typed.isEmpty == false { finishCorrection(verifyingText: true) } else { correction = nil }
         finishTypedWord(verifyingText: true)
         insertText(emoji)
-        EmojiCatalog.remember(emoji)
+        _ = EmojiCatalog.recentEmoji(fullAccess: hasFullAccess, remembering: emoji)
         emojiView.refreshRecent()
     }
 

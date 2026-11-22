@@ -15,6 +15,8 @@ public struct SyncedSettings: Codable, Equatable, Sendable {
     public var interfaceLanguage: InterfaceLanguage
     /// Only chosen on the Mac. Other devices pass it on, and absent means nobody has changed it.
     public var dictationKey: DictationKey?
+    /// Absent in older snapshots and in accounts that have no history yet.
+    public var recentEmoji: [String]?
     public init(
         speechProvider: SpeechProvider? = .parakeet, dictationMode: DictationMode = .cleaned,
         dictationLanguage: FlypeLanguage = .de, interfaceLanguage: InterfaceLanguage = .system,
@@ -73,15 +75,19 @@ public enum SettingsMerge {
         -> SyncedSettings
     {
         guard let remote else { return local }
+        let recentEmoji = RecentEmoji.merge(
+            base: base?.recentEmoji, local: local.recentEmoji, remote: remote.recentEmoji)
         // On a device's first account sync, existing account preferences take precedence.
         guard let base else {
             var result = remote
             result.applyDictionary = true
             if result.speechProvider == nil { result.speechProvider = local.speechProvider }
             if result.dictationKey == nil { result.dictationKey = local.dictationKey }
+            result.recentEmoji = recentEmoji
             return result
         }
         var result = local
+        result.recentEmoji = recentEmoji
         var conflicts: [String] = []
         func mergeField<T: Equatable>(_ key: WritableKeyPath<SyncedSettings, T>, _ name: String) {
             if local[keyPath: key] == base[keyPath: key] {

@@ -176,7 +176,7 @@ struct OnboardingView: View {
             DisclosureGroup(L10n.text("Was bedeutet die Warnung von iOS?")) {
                 Text(
                     L10n.text(
-                        "Voller Zugriff erlaubt Tastaturen grundsätzlich eine Netzwerkverbindung. Flype überträgt deine Tastatureingaben und Aufnahmen nicht an einen Server."
+                        "Mit vollem Zugriff kann die Tastatur Daten mit Flype teilen. Wenn du angemeldet bist, synchronisiert die App unter anderem deine zuletzt verwendeten Emojis."
                     )
                 )
                 .font(.subheadline).foregroundStyle(.secondary).padding(.top, 10)
