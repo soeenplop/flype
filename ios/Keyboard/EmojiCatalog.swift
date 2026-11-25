@@ -72,6 +72,9 @@ enum EmojiCatalog {
     }
     private static let drawableEmoji = Set(fixedPages.flatMap(\.emoji))
 
+    /// Whether the emoji is on one of the pages, so this system can draw it.
+    static func isAvailable(_ emoji: String) -> Bool { drawableEmoji.contains(emoji) }
+
     private static func isDrawable(_ emoji: Character) -> Bool {
         if #available(iOS 26.4, *) { return true }
         return !Category.newerEmoji.contains(emoji)

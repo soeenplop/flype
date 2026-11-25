@@ -2,10 +2,11 @@ import FlypeCore
 import UIKit
 
 /// Routes touches in the margins around the key grid to the nearest key.
-/// Everything else keeps the normal view hierarchy, including the suggestion bar and recording view.
+/// Everything else keeps the normal view hierarchy, including the rows above the keys and the recording view.
 final class KeyboardInputView: UIInputView {
     weak var keyGrid: KeyboardKeyGrid?
-    weak var suggestionBar: UIView?
+    /// The rows that can sit above the keys, such as the suggestion bar or the emoji search, keep their own touches.
+    var rowsAboveKeys: [UIView] = []
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         marginTarget(at: point, with: event) ?? super.hitTest(point, with: event)
@@ -16,8 +17,8 @@ final class KeyboardInputView: UIInputView {
             !grid.isHidden, !parent.isHidden, bounds.contains(point),
             !grid.convert(grid.bounds, to: self).contains(point)
         else { return nil }
-        let bar = suggestionBar.flatMap { $0.isHidden ? nil : $0.convert($0.bounds, to: self) }
-        let area = KeyboardTouchGeometry.touchArea(container: bounds, topLimit: bar?.maxY)
+        let topLimit = rowsAboveKeys.filter { !$0.isHidden }.map { $0.convert($0.bounds, to: self).maxY }.max()
+        let area = KeyboardTouchGeometry.touchArea(container: bounds, topLimit: topLimit)
         guard area.contains(point) else { return nil }
         let target = grid.touchTarget(
             at: convert(point, to: grid), within: convert(area, to: grid), with: event)

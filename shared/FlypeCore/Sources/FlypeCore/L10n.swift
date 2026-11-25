@@ -1945,6 +1945,27 @@ public enum L10n {
             "Banderas",
             "Vlaggen",
         ],
+        "Emoji suchen": [
+            "Search Emoji",
+            "Rechercher des émojis",
+            "Cerca emoji",
+            "Buscar emoji",
+            "Emoji zoeken",
+        ],
+        "Keine Emoji gefunden": [
+            "No Emoji Found",
+            "Aucun émoji trouvé",
+            "Nessuna emoji trovata",
+            "No se han encontrado emojis",
+            "Geen emoji gevonden",
+        ],
+        "Suche löschen": [
+            "Clear Search",
+            "Effacer la recherche",
+            "Cancella ricerca",
+            "Borrar búsqueda",
+            "Zoekopdracht wissen",
+        ],
         "Nächste Tastatur": [
             "Next Keyboard",
             "Clavier suivant",

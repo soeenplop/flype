@@ -42,6 +42,11 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     private let recordingView = RecordingLevelView()
     private let emojiView = EmojiKeyboardView()
     private var showsEmoji = false
+    private let emojiSearchBar = EmojiSearchBar()
+    /// The emoji search being typed, while the letters fill it in place of the text field.
+    private var emojiQuery: String?
+    /// The host reports the keyboard's own emoji like any other change, so those reports are ignored for a moment.
+    private var ownEditUntil: TimeInterval = 0
     private var showsInputModeSwitchKey = false
     private var meterTimer: Timer?
     private let insert = UIButton(type: .system)
@@ -134,7 +139,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         let keyboardView = KeyboardInputView(frame: .zero, inputViewStyle: .keyboard)
         keyboardView.allowsSelfSizing = true
         keyboardView.keyGrid = rows
-        keyboardView.suggestionBar = suggestionBar
+        keyboardView.rowsAboveKeys = [suggestionBar, emojiSearchBar]
         inputView = keyboardView
     }
 
@@ -239,6 +244,8 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         #if DEBUG
             KeyboardTouchDiagnostics.shared.logSummary()
         #endif
+        // The next time, the emoji pages show again, as on the native keyboard.
+        if emojiQuery != nil { endEmojiSearch() }
         isVisible = false
         dismissAlternates()
         hideKeyPreview()
@@ -252,6 +259,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
 
     override func textDidChange(_ textInput: (any UITextInput)?) {
         super.textDidChange(textInput)
+        leaveEmojiSearchIfHostChanged()
         // Sending a message empties the field without a space that would have ended the word.
         if textDocumentProxy.documentContextBeforeInput?.isEmpty != false,
             textDocumentProxy.documentContextAfterInput?.isEmpty != false
@@ -266,6 +274,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
 
     override func selectionDidChange(_ textInput: (any UITextInput)?) {
         super.selectionDidChange(textInput)
+        leaveEmojiSearchIfHostChanged()
         synchronizeCapitalization()
         scheduleSuggestions()
     }
@@ -315,6 +324,13 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         suggestionBar.onSelect = { [weak self] index in self?.acceptSuggestion(at: index) }
         suggestionBar.onCancel = { [weak self] in self?.cancelSuggestionSelection() }
         root.addArrangedSubview(suggestionBar)
+        let searchHeight = emojiSearchBar.heightAnchor.constraint(equalToConstant: EmojiSearchBar.height)
+        searchHeight.priority = .init(999)
+        searchHeight.isActive = true
+        emojiSearchBar.isHidden = true
+        emojiSearchBar.onSelect = { [weak self] emoji in self?.typeEmoji(emoji) }
+        emojiSearchBar.onClear = { [weak self] in self?.updateEmojiSearch("") }
+        root.insertArrangedSubview(emojiSearchBar, at: 0)
         rows.axis = .vertical
         rows.spacing = 10
         rows.distribution = .fillEqually
@@ -331,8 +347,9 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         view.insertSubview(emojiView, belowSubview: recordingView)
         emojiView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            emojiView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            emojiView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            // The grid runs to the screen's edges, as on the native keyboard.
+            emojiView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            emojiView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             emojiView.topAnchor.constraint(equalTo: root.topAnchor),
             emojiView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
@@ -340,6 +357,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         emojiView.onSelect = { [weak self] emoji in self?.typeEmoji(emoji) }
         emojiView.recentEmoji = { [weak self] in EmojiCatalog.recentEmoji(fullAccess: self?.hasFullAccess == true) }
         emojiView.onLetters = { [weak self] in self?.setShowsEmoji(false) }
+        emojiView.onSearch = { [weak self] in self?.beginEmojiSearch() }
         emojiView.deleteButton.addAction(UIAction { [weak self] _ in self?.deleteCharacter() }, for: .touchUpInside)
         configureRepeatedDelete(on: emojiView.deleteButton)
         emojiView.globeButton.addTarget(
@@ -460,22 +478,31 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     private func updateRecordingView() {
         let recording = voiceSession?.phase == .recording && hasFullAccess
         let processing = voiceSession?.phase.isWorking == true && hasFullAccess
+        let searching = showsEmoji && emojiQuery != nil
         let barHeight = (suggestionHeight?.constant ?? 44) + 2
         // Without the word row, the top keys keep a margin to the edge, as on the native keyboard.
-        let keysTop: CGFloat = !usesTabletLayout && !recording && !processing && suggestionBar.isHidden ? 10 : 0
+        let keysTop: CGFloat =
+            !usesTabletLayout && !recording && !processing && !showsEmoji && suggestionBar.isHidden ? 10 : 0
         rootTop?.constant = keysTop
         // On iPad the word row takes its height from the keys, so the keyboard stays as high as the native one.
+        // The emoji pages are as high as the letters with their word row, so switching keeps the keyboard's height.
+        // Only a search adds its rows above the letters.
         let desiredHeight: CGFloat =
             usesTabletLayout
             ? tabletKeysHeight
-            : recording || processing ? 216 : 216 + (suggestionBar.isHidden ? keysTop : barHeight)
+            : recording || processing
+                ? 216
+                : searching
+                    ? 216 + EmojiSearchBar.height + root.spacing
+                    : 216 + (showsEmoji || !suggestionBar.isHidden ? barHeight : keysTop)
         if heightConstraint?.constant != desiredHeight {
             heightConstraint?.constant = desiredHeight
             preferredContentSize = CGSize(width: view.bounds.width, height: desiredHeight)
             inputView?.invalidateIntrinsicContentSize()
         }
-        root.isHidden = recording || processing || showsEmoji
-        emojiView.isHidden = recording || processing || !showsEmoji
+        root.isHidden = recording || processing || (showsEmoji && !searching)
+        emojiView.isHidden = recording || processing || !showsEmoji || searching
+        emojiSearchBar.isHidden = !searching
         recordingView.isHidden = !(recording || processing)
         if let phase = voiceSession?.phase, recording || processing { recordingView.show(phase: phase) }
         if recording, let voiceSession {
@@ -1085,7 +1112,12 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         let emoji = key("", special: true)
         emoji.setImage(UIImage(systemName: "face.smiling"), for: .normal)
         emoji.accessibilityLabel = L10n.text("Emoji")
-        emoji.addAction(UIAction { [weak self] _ in self?.setShowsEmoji(true) }, for: .touchUpInside)
+        // While searching, it leads back to the emoji pages.
+        emoji.addAction(
+            UIAction { [weak self] _ in
+                guard let self else { return }
+                if emojiQuery != nil { endEmojiSearch() } else { setShowsEmoji(true) }
+            }, for: .touchUpInside)
         // It sits where the native keyboard puts it: right after the keys that change the layout.
         bottom.insertArrangedSubview(emoji, at: needsInputModeSwitchKey ? 2 : 1)
         emoji.widthAnchor.constraint(equalTo: mode.widthAnchor).isActive = true
@@ -1192,6 +1224,16 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     private func capitalizedKey(_ character: String) -> String { character == "ß" ? "ẞ" : character.uppercased() }
 
     private func type(_ character: String) {
+        if let emojiQuery {
+            updateEmojiSearch(emojiQuery + (!symbols && uppercase ? capitalizedKey(character) : character))
+            // Like in a text field, Shift applies to one letter, and symbols lead back to the letters.
+            if uppercase, !capsLock {
+                uppercase = false
+                updateLetterCase()
+            }
+            returnToLettersIfNeeded(after: character, before: "")
+            return
+        }
         lastSpaceTap = 0
         let text = !symbols && uppercase ? capitalizedKey(character) : character
         // A swiped word has no space behind it yet, so punctuation can attach. The next letter starts a new word.
@@ -1225,6 +1267,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     }
 
     private func returnPressed() {
+        guard emojiQuery == nil else { return endEmojiSearch() }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         insertText("\n")
         returnToLettersIfNeeded(after: "\n", before: before + "\n")
@@ -1315,7 +1358,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     }
 
     private func canStartSwipe(on key: KeyboardKeyButton) -> Bool {
-        guard swipeAvailable, !symbols, !usesTabletLayout, alternateStrip.isHidden,
+        guard swipeAvailable, emojiQuery == nil, !symbols, !usesTabletLayout, alternateStrip.isHidden,
             textDocumentProxy.keyboardType != .emailAddress, textDocumentProxy.keyboardType != .URL
         else { return false }
         return letterKeys.contains { $0.0 === key }
@@ -1482,7 +1525,8 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     }
 
     private func synchronizeCapitalization(before: String? = nil) {
-        guard isVisible, !capsLock, !symbols else { return }
+        // An emoji search starts in lowercase and does not follow the text field.
+        guard isVisible, !capsLock, !symbols, emojiQuery == nil else { return }
         let desired = KeyboardTypingRules.shouldUppercase(
             before: before ?? textDocumentProxy.documentContextBeforeInput ?? "", mode: capitalizationMode())
         if uppercase != desired {
@@ -1538,6 +1582,11 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         hideKeyPreview()
         cancelSwipe()
         showsEmoji = value
+        if emojiQuery != nil {
+            emojiQuery = nil
+            emojiSearchBar.setActive(false)
+            updateSuggestionBarVisibility()
+        }
         if value {
             emojiView.reload()
         } else if symbols {
@@ -1550,18 +1599,82 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         updateRecordingView()
     }
 
+    /// The letters show with the search field above them, as on the native keyboard.
+    private func beginEmojiSearch() {
+        guard showsEmoji, emojiQuery == nil else { return }
+        dismissAlternates()
+        hideKeyPreview()
+        cancelSwipe()
+        emojiQuery = ""
+        if symbols {
+            symbols = false
+            secondarySymbols = false
+            typedInSymbols = false
+            switchKeys()
+        }
+        capsLock = false
+        uppercase = false
+        updateLetterCase()
+        updateEmojiSearch("")
+        emojiSearchBar.setActive(true)
+        updateSuggestionBarVisibility()
+        updateRecordingView()
+    }
+
+    private func endEmojiSearch() {
+        guard emojiQuery != nil else { return }
+        dismissAlternates()
+        hideKeyPreview()
+        emojiQuery = nil
+        emojiSearchBar.setActive(false)
+        if symbols {
+            symbols = false
+            secondarySymbols = false
+            typedInSymbols = false
+            switchKeys()
+        }
+        updateSuggestionBarVisibility()
+        synchronizeCapitalization()
+        emojiView.refreshRecent()
+        updateRecordingView()
+    }
+
+    /// A tap into the text field ends the search and brings back the letters, as on the native keyboard.
+    private func leaveEmojiSearchIfHostChanged() {
+        guard emojiQuery != nil, ProcessInfo.processInfo.systemUptime > ownEditUntil else { return }
+        setShowsEmoji(false)
+    }
+
+    /// An empty search shows the recently used emoji, so the likely ones are in reach before typing.
+    private func updateEmojiSearch(_ query: String) {
+        guard emojiQuery != nil else { return }
+        emojiQuery = query
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        let results =
+            trimmed.isEmpty
+            ? EmojiCatalog.recentEmoji(fullAccess: hasFullAccess).filter(EmojiCatalog.isAvailable)
+            : EmojiSearch.search(trimmed, language: language)
+        emojiSearchBar.update(query: query, results: results)
+    }
+
     private func typeEmoji(_ emoji: String) {
         lastSpaceTap = 0
         // An emoji always ends a word, even one Swift counts as a letter, such as ℹ️. A correction of a deleted
         // swipe with nothing typed yet ends too, so the next word is not taken as its replacement.
         if correction?.typed.isEmpty == false { finishCorrection(verifyingText: true) } else { correction = nil }
         finishTypedWord(verifyingText: true)
+        ownEditUntil = ProcessInfo.processInfo.systemUptime + 0.5
         insertText(emoji)
         _ = EmojiCatalog.recentEmoji(fullAccess: hasFullAccess, remembering: emoji)
         emojiView.refreshRecent()
     }
 
     private func spacePressed() {
+        if let emojiQuery {
+            // A query never starts with a space or doubles one.
+            if !emojiQuery.isEmpty, emojiQuery.last != " " { updateEmojiSearch(emojiQuery + " ") }
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         if now - lastSpaceTap < 0.35, KeyboardTypingRules.canReplaceDoubleSpace(before: before) {
@@ -1610,6 +1723,10 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     }
 
     @objc private func deleteCharacter() {
+        if let emojiQuery {
+            if !emojiQuery.isEmpty { updateEmojiSearch(String(emojiQuery.dropLast())) }
+            return
+        }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         // A swipe enters a word in one go, so one press takes it out again. The space stays for what comes instead.
         let swipe = currentSwipe()
@@ -1740,7 +1857,11 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     }
 
     private func updateSuggestionBarVisibility() {
-        let hide = suggestionsExcluded || (displayedSuggestions.isEmpty && !symbols)
+        // The iPhone keeps the row even when empty, as the native keyboard does, so its height never changes,
+        // not even for the emoji pages. Only an emoji search takes its place.
+        let hide =
+            emojiQuery != nil
+            || (usesTabletLayout && (suggestionsExcluded || (displayedSuggestions.isEmpty && !symbols)))
         if suggestionBar.isHidden != hide {
             suggestionBar.isHidden = hide
             updateRecordingView()

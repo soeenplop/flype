@@ -1,11 +1,12 @@
 import FlypeCore
 import UIKit
 
-/// The emoji pages laid out like the native keyboard: a grid scrolling sideways, its page name above it,
-/// and the way back to the letters, the pages and Delete along the bottom.
+/// The emoji pages laid out like the native keyboard: the search field on top, a grid scrolling sideways from edge to
+/// edge, and the way back to the letters, the pages and Delete along the bottom.
 final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     var onSelect: ((String) -> Void)?
     var onLetters: (() -> Void)?
+    var onSearch: (() -> Void)?
     var recentEmoji: (() -> [String])?
     let deleteButton = UIButton(type: .system)
     /// Devices without the system's own switcher need a way to the next keyboard here too.
@@ -15,7 +16,9 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
     private var pages: [EmojiCatalog.Page] = []
     private let layout = EmojiGridLayout()
     private lazy var grid = UICollectionView(frame: .zero, collectionViewLayout: layout)
-    private let titleLabel = UILabel()
+    /// The round mark behind the page shown, as on the native keyboard.
+    private let selectionMark = UIView()
+    private let searchField = UIControl()
     private let lettersButton = UIButton(type: .system)
     private let categories = UIStackView()
     private var categoryButtons: [(EmojiCatalog.Category, UIButton)] = []
@@ -25,9 +28,34 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        titleLabel.textColor = .secondaryLabel
-        titleLabel.accessibilityTraits = .header
+        // Only looks like a field: the keyboard cannot type into itself, so a tap switches to the letters.
+        searchField.backgroundColor = KeyboardKeyAppearance.characterSurface
+        searchField.layer.cornerRadius = 18
+        searchField.layer.cornerCurve = .continuous
+        searchField.isAccessibilityElement = true
+        searchField.accessibilityLabel = L10n.text("Emoji suchen")
+        searchField.accessibilityTraits = [.button, .searchField]
+        let magnifier = UIImageView(
+            image: UIImage(
+                systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17)))
+        magnifier.tintColor = .secondaryLabel
+        let placeholder = UILabel()
+        placeholder.text = L10n.text("Emoji suchen")
+        placeholder.font = .systemFont(ofSize: 17)
+        placeholder.textColor = .secondaryLabel
+        let searchContent = UIStackView(arrangedSubviews: [magnifier, placeholder])
+        searchContent.spacing = 6
+        searchContent.alignment = .center
+        searchContent.isUserInteractionEnabled = false
+        searchContent.translatesAutoresizingMaskIntoConstraints = false
+        searchField.addSubview(searchContent)
+        NSLayoutConstraint.activate([
+            searchContent.leadingAnchor.constraint(equalTo: searchField.leadingAnchor, constant: 12),
+            searchContent.trailingAnchor.constraint(lessThanOrEqualTo: searchField.trailingAnchor, constant: -10),
+            searchContent.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
+        ])
+        searchField.addAction(UIAction { [weak self] _ in self?.onSearch?() }, for: .touchUpInside)
+        searchField.addAction(UIAction { _ in UIDevice.current.playInputClick() }, for: .touchDown)
 
         layout.scrollDirection = .horizontal
         layout.minimumLineSpacing = 0
@@ -62,11 +90,15 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
 
         categories.axis = .horizontal
         categories.distribution = .fillEqually
+        selectionMark.backgroundColor = .tertiarySystemFill
+        selectionMark.isUserInteractionEnabled = false
+        selectionMark.isHidden = true
+        categories.addSubview(selectionMark)
         let bottom = UIStackView(arrangedSubviews: [lettersButton, globeButton, categories, deleteButton])
         bottom.axis = .horizontal
         bottom.spacing = 4
 
-        for view in [titleLabel, grid, bottom] as [UIView] {
+        for view in [searchField, grid, bottom] as [UIView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
@@ -74,23 +106,47 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
         let globeWidth = globeButton.widthAnchor.constraint(equalToConstant: 40)
         globeWidth.priority = .init(999)
         globeWidth.isActive = true
+        // The view spans the whole keyboard, so the grid runs to the screen's edges while the rest keeps a margin.
         NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
-            grid.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            searchField.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            searchField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideMargin),
+            searchField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.sideMargin),
+            searchField.heightAnchor.constraint(equalToConstant: 36),
+            grid.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 6),
             grid.leadingAnchor.constraint(equalTo: leadingAnchor),
             grid.trailingAnchor.constraint(equalTo: trailingAnchor),
             bottom.topAnchor.constraint(equalTo: grid.bottomAnchor, constant: 2),
-            bottom.leadingAnchor.constraint(equalTo: leadingAnchor),
-            bottom.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bottom.bottomAnchor.constraint(equalTo: bottomAnchor),
-            bottom.heightAnchor.constraint(equalToConstant: 40),
+            bottom.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideMargin),
+            bottom.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.sideMargin),
+            bottom.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+            bottom.heightAnchor.constraint(equalToConstant: 38),
             lettersButton.widthAnchor.constraint(equalToConstant: 48),
             deleteButton.widthAnchor.constraint(equalToConstant: 48),
         ])
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Matches the letters' margin, so the field and the bar line up with the keys.
+    static let sideMargin: CGFloat = 10
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        placeSelectionMark()
+    }
+
+    private func placeSelectionMark() {
+        guard let button = categoryButtons.first(where: { $0.0 == shownCategory })?.1 else {
+            selectionMark.isHidden = true
+            return
+        }
+        categories.layoutIfNeeded()
+        let side: CGFloat = 32
+        selectionMark.isHidden = false
+        selectionMark.layer.cornerRadius = side / 2
+        selectionMark.frame = CGRect(
+            x: button.frame.midX - side / 2, y: button.frame.midY - side / 2, width: side, height: side)
+        categories.sendSubviewToBack(selectionMark)
+    }
 
     /// Loads the recently used emoji again and starts at the first page, as the native keyboard does.
     func reload() {
@@ -147,7 +203,7 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
             button.setImage(
                 UIImage(
                     systemName: page.category.symbol,
-                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)),
+                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)),
                 for: .normal)
             button.accessibilityLabel = page.category.title
             button.addAction(
@@ -166,24 +222,24 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
             grid.setContentOffset(.zero, animated: false)
         } else if let frame = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: section))?.frame {
             let maxOffset = max(0, grid.contentSize.width - grid.bounds.width)
-            let offset = min(frame.minX - 6, maxOffset)
+            let offset = min(frame.minX - 7, maxOffset)
             grid.setContentOffset(CGPoint(x: offset, y: 0), animated: false)
         }
         showCategory(category)
     }
 
     private func showCategory(_ category: EmojiCatalog.Category?) {
-        guard let category, category != shownCategory || titleLabel.text == nil else { return }
+        guard let category, category != shownCategory else { return }
         shownCategory = category
-        titleLabel.text = category.title.uppercased()
         for (value, button) in categoryButtons {
             let selected = value == category
             button.tintColor = selected ? KeyboardKeyAppearance.foreground : .secondaryLabel
             button.accessibilityTraits = selected ? [.button, .selected] : .button
         }
+        placeSelectionMark()
     }
 
-    /// The page whose emoji fill the left edge names the grid, as on the native keyboard.
+    /// The page whose emoji fill the left edge is the one marked in the bar, as on the native keyboard.
     private func updateShownCategory() {
         let probe = CGPoint(x: grid.contentOffset.x + 20, y: grid.bounds.height / 2)
         if let path = grid.indexPathForItem(at: probe) ?? grid.indexPathsForVisibleItems.min() {
@@ -211,9 +267,8 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
         _ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
         sizeForItemAt indexPath: IndexPath
     ) -> CGSize {
-        // Slightly wider than high, which keeps the columns apart like on the native keyboard.
-        let side = cellSide
-        return CGSize(width: floor(side * 1.15), height: side)
+        // Close together, so the emoji fill the grid rather than the gaps.
+        CGSize(width: cellSide + 2, height: cellSide)
     }
 
     func collectionView(
@@ -223,7 +278,7 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
         // Leftover height is split above and below, so each page's columns stay aligned.
         let rows = rowCount
         let vertical = max(0, floor((collectionView.bounds.height - CGFloat(rows) * cellSide) / 2))
-        return UIEdgeInsets(top: vertical, left: 6, bottom: vertical, right: 6)
+        return UIEdgeInsets(top: vertical, left: 7, bottom: vertical, right: 7)
     }
 
     func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
@@ -245,8 +300,8 @@ final class EmojiKeyboardView: UIView, UICollectionViewDataSource, UICollectionV
         if !decelerate, recentIsStale { refreshRecent() }
     }
 
-    /// Five rows in portrait, fewer where the keyboard is low, as on the native keyboard.
-    private var rowCount: Int { max(3, min(5, Int(grid.bounds.height / 34))) }
+    /// Four rows, as on the native keyboard.
+    private let rowCount = 4
     private var cellSide: CGFloat {
         guard grid.bounds.height > 0 else { return 40 }
         return floor(grid.bounds.height / CGFloat(rowCount))
@@ -271,7 +326,8 @@ private final class EmojiGridLayout: UICollectionViewFlowLayout {
     }
 }
 
-private final class EmojiCell: UICollectionViewCell {
+/// One emoji, drawn slightly larger than on the native keyboard.
+final class EmojiCell: UICollectionViewCell {
     static let identifier = "emoji"
     private let label = UILabel()
 
@@ -299,7 +355,7 @@ private final class EmojiCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         label.frame = contentView.bounds
-        label.font = .systemFont(ofSize: floor(bounds.height * 0.72))
+        label.font = .systemFont(ofSize: min(34, floor(bounds.height * 0.84)))
     }
 
     override var isHighlighted: Bool {

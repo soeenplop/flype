@@ -63,6 +63,8 @@ final class WordSuggestionBar: UIControl {
             candidates[index].accessibilityLabel = labels[index].text.map { "Wortvorschlag: \($0)" }
         }
         accessibilityElements = Array(candidates.prefix(self.words.count))
+        // An empty row stays as a blank strip, like the native keyboard's.
+        for separator in separators { separator.isHidden = self.words.isEmpty }
         setNeedsLayout()
     }
 
