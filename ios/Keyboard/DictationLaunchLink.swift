@@ -5,6 +5,7 @@ import UIKit
 struct DictationLaunchLink: View {
     let url: URL?
     var session: VoiceSessionState? = nil
+    var inKeyboardReady = false
     var action: (() -> Void)? = nil
     var willOpen: ((URL) -> Bool)? = nil
     var tablet = false
@@ -25,6 +26,13 @@ struct DictationLaunchLink: View {
                     L10n.text(
                         session.phase == .recording
                             ? "Transkription stoppen und einfügen" : "Transkription direkt starten"))
+            } else if inKeyboardReady {
+                Button {
+                    action?()
+                } label: {
+                    Image(systemName: "mic.fill")
+                }
+                .accessibilityLabel(L10n.text("Transkription direkt starten"))
             } else if let url {
                 Link(destination: url) {
                     Image(systemName: "mic.fill")

@@ -19,9 +19,10 @@ struct HomeView: View {
     @State private var pendingStartURL: URL?
     /// Set as soon as a keyboard link arrives, so the app opens straight on the return hint.
     @State private var awaitingKeyboardStart = false
-    @AppStorage("dictationMode") private var mode = "cleaned"
-    @AppStorage(CloudCleanup.consentKey) private var cloudConsent = false
-    @AppStorage("speechProvider") private var provider = SpeechProvider.parakeet.rawValue
+    @AppStorage("dictationMode", store: FlypePreferences.defaults) private var mode = "cleaned"
+    @AppStorage(CloudCleanup.consentKey, store: FlypePreferences.defaults) private var cloudConsent = false
+    @AppStorage("speechProvider", store: FlypePreferences.defaults) private var provider = SpeechProvider
+        .platformDefault.rawValue
 
     @State private var showingAccount = false
     @State private var showingPractice = false

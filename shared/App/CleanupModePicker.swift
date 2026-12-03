@@ -6,8 +6,8 @@ import SwiftUI
 struct CleanupModePicker: View {
     @ObservedObject var account: AccountController
     var noteFont: Font = .footnote
-    @AppStorage("dictationMode") private var mode = DictationMode.cleaned.rawValue
-    @AppStorage(CloudCleanup.consentKey) private var consent = false
+    @AppStorage("dictationMode", store: FlypePreferences.defaults) private var mode = DictationMode.cleaned.rawValue
+    @AppStorage(CloudCleanup.consentKey, store: FlypePreferences.defaults) private var consent = false
     @State private var confirming = false
     @State private var needsAccount = false
     private var active: Bool { mode == DictationMode.cleaned.rawValue && consent && account.session != nil }

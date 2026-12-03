@@ -18,7 +18,7 @@ public struct SyncedSettings: Codable, Equatable, Sendable {
     /// Absent in older snapshots and in accounts that have no history yet.
     public var recentEmoji: [String]?
     public init(
-        speechProvider: SpeechProvider? = .parakeet, dictationMode: DictationMode = .cleaned,
+        speechProvider: SpeechProvider? = .platformDefault, dictationMode: DictationMode = .cleaned,
         dictationLanguage: FlypeLanguage = .de, interfaceLanguage: InterfaceLanguage = .system,
         dictationKey: DictationKey? = nil
     ) {
@@ -29,18 +29,20 @@ public struct SyncedSettings: Codable, Equatable, Sendable {
         self.dictationKey = dictationKey
     }
     public static func current(
-        defaults: UserDefaults = .standard, languageDefaults: UserDefaults = FlypePreferences.defaults
+        defaults: UserDefaults = FlypePreferences.defaults, languageDefaults: UserDefaults = FlypePreferences.defaults
     ) -> Self {
         Self(
-            speechProvider: SpeechProvider(rawValue: defaults.string(forKey: "speechProvider") ?? "parakeet")
-                ?? .parakeet,
+            speechProvider: SpeechProvider(rawValue: defaults.string(forKey: "speechProvider") ?? "")
+                ?? .platformDefault,
             dictationMode: DictationMode(rawValue: defaults.string(forKey: "dictationMode") ?? "cleaned") ?? .cleaned,
             dictationLanguage: FlypeLanguage.recognition(defaults: languageDefaults),
             interfaceLanguage: InterfaceLanguage(
                 rawValue: languageDefaults.string(forKey: "interfaceLanguage") ?? "system") ?? .system,
             dictationKey: DictationKey.stored(in: defaults))
     }
-    public func apply(defaults: UserDefaults = .standard, languageDefaults: UserDefaults = FlypePreferences.defaults) {
+    public func apply(
+        defaults: UserDefaults = FlypePreferences.defaults, languageDefaults: UserDefaults = FlypePreferences.defaults
+    ) {
         if let speechProvider, defaults.string(forKey: "speechProvider") != speechProvider.rawValue {
             defaults.set(speechProvider.rawValue, forKey: "speechProvider")
         }

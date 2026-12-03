@@ -1,4 +1,5 @@
 import FlypeCore
+import SwiftUI
 import UIKit
 
 /// Fixed stop square inside a circle; only the outer contour reacts to sound.
@@ -21,6 +22,10 @@ final class RecordingLevelView: UIView {
     private let duration = UILabel()
     private let working = UILabel()
     private let stage = UILabel()
+    private let errorStack = UIStackView()
+    private let errorMessage = UILabel()
+    private var fallbackHost: UIHostingController<FallbackOpenLink>?
+    private let fallbackContainer = UIView()
     var stopButton: UIButton { control }
     var cancelButton: UIButton { cancelControl }
     private var dictationID: UUID?
@@ -38,13 +43,24 @@ final class RecordingLevelView: UIView {
             label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
             label.textColor = .secondaryLabel
         }
+        errorMessage.font = .systemFont(ofSize: 14, weight: .medium)
+        errorMessage.textColor = KeyboardKeyAppearance.foreground
+        errorMessage.textAlignment = .center
+        errorMessage.numberOfLines = 3
+        fallbackContainer.isHidden = true
+        errorStack.axis = .vertical
+        errorStack.alignment = .center
+        errorStack.spacing = 12
+        errorStack.addArrangedSubview(errorMessage)
+        errorStack.addArrangedSubview(fallbackContainer)
+        errorStack.isHidden = true
         let workingStack = UIStackView(arrangedSubviews: [spinner, working, stage])
         workingStack.axis = .vertical
         workingStack.alignment = .center
         workingStack.spacing = 6
         workingStack.setCustomSpacing(12, after: spinner)
         workingStack.isUserInteractionEnabled = false
-        let views: [UIView] = [control, workingStack, cancelControl, listening, duration]
+        let views: [UIView] = [control, workingStack, errorStack, cancelControl, listening, duration]
         for view in views {
             addSubview(view)
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -65,6 +81,10 @@ final class RecordingLevelView: UIView {
             workingStack.centerXAnchor.constraint(equalTo: centerXAnchor),
             workingStack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 18),
             workingStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 14),
+            errorStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            errorStack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 18),
+            errorStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 20),
+            errorStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -20),
         ])
     }
 
@@ -72,6 +92,7 @@ final class RecordingLevelView: UIView {
 
     func show(phase: VoiceSessionState.Phase) {
         let isWorking = phase.isWorking
+        errorStack.isHidden = true
         control.isHidden = isWorking
         listening.isHidden = isWorking
         duration.isHidden = isWorking
@@ -84,6 +105,39 @@ final class RecordingLevelView: UIView {
         stage.text = L10n.text(
             phase == .preparing
                 ? "Flype wird vorbereitet" : phase == .cleaning ? "Wird bereinigt" : "Sprache wird erkannt")
+    }
+
+    func showError(_ message: String, fallbackURL: URL?, willOpen: ((URL) -> Bool)?) {
+        spinner.stopAnimating()
+        control.isHidden = true
+        listening.isHidden = true
+        duration.isHidden = true
+        working.isHidden = true
+        stage.isHidden = true
+        errorStack.isHidden = false
+        cancelControl.setTitle(L10n.text("Fertig"), for: .normal)
+        errorMessage.text = message
+        if let fallbackURL {
+            let linkView = FallbackOpenLink(url: fallbackURL, willOpen: willOpen)
+            if let fallbackHost {
+                fallbackHost.rootView = linkView
+            } else {
+                let host = UIHostingController(rootView: linkView)
+                host.view.backgroundColor = .clear
+                host.view.translatesAutoresizingMaskIntoConstraints = false
+                fallbackContainer.addSubview(host.view)
+                NSLayoutConstraint.activate([
+                    host.view.leadingAnchor.constraint(equalTo: fallbackContainer.leadingAnchor),
+                    host.view.trailingAnchor.constraint(equalTo: fallbackContainer.trailingAnchor),
+                    host.view.topAnchor.constraint(equalTo: fallbackContainer.topAnchor),
+                    host.view.bottomAnchor.constraint(equalTo: fallbackContainer.bottomAnchor),
+                ])
+                fallbackHost = host
+            }
+            fallbackContainer.isHidden = false
+        } else {
+            fallbackContainer.isHidden = true
+        }
     }
 
     func update(_ session: VoiceSessionState) {
@@ -143,5 +197,27 @@ private final class ReactiveStopButton: UIButton {
         let square = CGRect(x: center.x - 16, y: center.y - 16, width: 32, height: 32)
         KeyboardKeyAppearance.accent.setFill()
         UIBezierPath(roundedRect: square, cornerRadius: 4).fill()
+    }
+}
+
+private struct FallbackOpenLink: View {
+    let url: URL
+    let willOpen: ((URL) -> Bool)?
+
+    var body: some View {
+        Link(destination: url) {
+            Text(L10n.text("In Flype öffnen"))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .background(Color(uiColor: KeyboardKeyAppearance.accent), in: Capsule())
+        }
+        .environment(
+            \.openURL,
+            OpenURLAction { requestedURL in
+                if requestedURL == url, willOpen?(requestedURL) == false { return .discarded }
+                return .systemAction(requestedURL)
+            })
     }
 }

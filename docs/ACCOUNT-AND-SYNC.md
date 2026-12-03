@@ -1,6 +1,6 @@
 # Account, dictionary and settings
 
-Both apps sign in with Apple or Google through Supabase OAuth with PKCE. The public project configuration is in `shared/FlypeCore/Sources/FlypeCore/SupabaseAPI.swift`. The apps use no secret or `service_role` keys; only the billing Edge Functions use the service role, on the server. Credentials are stored only in the main app's Keychain. The iPhone keyboard receives no credentials and never talks to the account database.
+Both apps sign in with Apple or Google through Supabase OAuth with PKCE. The public project configuration is in `shared/FlypeCore/Sources/FlypeCore/SupabaseAPI.swift`. The apps use no secret or `service_role` keys; only the billing Edge Functions use the service role, on the server. On iOS the signed-in session lives in the App Group's Keychain access group (`CloudSessionVault`, device-only) so the keyboard extension can run optional cloud transcription and cloud cleanup without leaving the active app. The keyboard never talks to the account database directly.
 
 Signing in is optional. Without an account, the dictionary and settings stay local. At first sign-in, users can bring their existing words along. Signing out restores the previous local guest dictionary and settings. Each account has its own local archive, and account switches are journaled to a file so an interrupted switch can finish at the next start.
 

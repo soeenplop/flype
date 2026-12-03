@@ -291,4 +291,33 @@ extension SettingsAPITests {
         defaults.set(true, forKey: CloudCleanup.consentKey)
         XCTAssertTrue(CloudCleanup.isEnabled(defaults: defaults))
     }
+    func testCloudSpeechIsOffUntilSomeoneOptsIn() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "flype.tests.cloud-speech"))
+        defaults.removePersistentDomain(forName: "flype.tests.cloud-speech")
+        XCTAssertFalse(CloudSpeech.isEnabled(defaults: defaults))
+        defaults.set(true, forKey: CloudSpeech.consentKey)
+        XCTAssertTrue(CloudSpeech.isEnabled(defaults: defaults))
+    }
+    func testCloudTranscribeUploadsMultipartAudioAndMapsLimits() async throws {
+        SyncProtocol.handler = { request in
+            XCTAssertEqual(request.url?.path, "/functions/v1/cloud-transcribe")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer unit-test-token")
+            let contentType = try XCTUnwrap(request.value(forHTTPHeaderField: "Content-Type"))
+            XCTAssertTrue(contentType.hasPrefix("multipart/form-data; boundary="))
+            return (200, Data(#"{"text":"Hallo aus der Cloud."}"#.utf8))
+        }
+        let text = try await api().transcribeDictation(
+            token: "unit-test-token", audio: Data([1, 2, 3, 4]), language: .de, duration: 4.5)
+        XCTAssertEqual(text, "Hallo aus der Cloud.")
+
+        SyncProtocol.handler = { _ in (429, Data(#"{"scope":"week","plan":"free"}"#.utf8)) }
+        do {
+            _ = try await api().transcribeDictation(
+                token: "unit-test-token", audio: Data([1, 2, 3, 4]), language: .de, duration: 4.5)
+            XCTFail("Expected weekly limit")
+        } catch let failure as SupabaseAPI.Failure {
+            XCTAssertEqual(failure, .weeklyLimitReached)
+        }
+    }
 }

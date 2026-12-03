@@ -1,6 +1,6 @@
 # Flype for iPhone and iPad
 
-The main app and the keyboard extension. The keyboard handles typing, word suggestions and starting a transcription. Recording and speech recognition run in the main app, because iOS does not let keyboard extensions use the microphone.
+The main app and the keyboard extension. The keyboard handles typing, word suggestions and in-keyboard dictation (with Apple Speech or optional Cloud Speech). When Parakeet is selected (or when in-keyboard capture falls back), recording and speech recognition run in the main app.
 
 ## Run it
 
@@ -30,7 +30,9 @@ There is a test field under **Start > Try it here**, and help under **Settings >
 
 ## How a transcription runs
 
-The first tap opens Flype briefly, which starts a standby session. After that, you start and stop further transcriptions directly in the keyboard. The session ends when you turn it off, when the device locks, or after five minutes without an active keyboard. Recordings last at most two minutes.
+With **Apple Speech** (the iOS default) or **Cloud Speech** (OpenAI `gpt-4o-transcribe`, opt-in with a Flype account), the keyboard records directly inside the extension via a hidden `WKWebView` calling `getUserMedia` (WebKit's media process captures under the app's microphone permission), runs speech recognition, dictionary correction and optional cloud cleanup, and inserts the text straight into the active field without leaving the current app.
+
+With **Parakeet** (local 632 MB model, too large for a keyboard extension's memory limit) or when in-keyboard capture is unavailable or fails to start, the first tap opens Flype briefly to start a standby session. After that, you start and stop further transcriptions directly in the keyboard. The session ends when you turn it off, when the device locks, or after five minutes without an active keyboard. Recordings last at most two minutes.
 
 An arbitrary link cannot start a recording. The keyboard stores a random request that is valid for 30 seconds in the shared container, and the app checks it and uses it exactly once. Invalid, expired or repeated links do not turn on the microphone.
 

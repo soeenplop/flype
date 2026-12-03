@@ -10,9 +10,10 @@ public enum SpeechSetupPolicy {
         case downloadRequired
     }
 
-    public static func requirement(provider: SpeechProvider, parakeetInstalled: Bool, appleAvailable: Bool)
-        -> Requirement
-    {
+    public static func requirement(
+        provider: SpeechProvider, parakeetInstalled: Bool, appleAvailable: Bool, cloudReady: Bool = false
+    ) -> Requirement {
+        if provider == .cloud && cloudReady { return .ready }
         if parakeetInstalled { return .ready }
         guard appleAvailable else { return .downloadRequired }
         return provider == .apple ? .ready : .choice

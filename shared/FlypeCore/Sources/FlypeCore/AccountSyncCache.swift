@@ -68,7 +68,7 @@ public struct AccountSyncCache: Codable {
         #endif
     }
     public mutating func recoverSwitch(
-        store: PersonalDictionaryStore?, defaults: UserDefaults = .standard,
+        store: PersonalDictionaryStore?, defaults: UserDefaults = FlypePreferences.defaults,
         languageDefaults: UserDefaults = FlypePreferences.defaults, url: URL = AccountSyncCache.url,
         replaceRecentEmoji: ([String]) throws -> Void
     ) throws {

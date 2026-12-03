@@ -8,6 +8,22 @@ public enum FlypePreferences {
             return .standard
         #endif
     }
+
+    /// Moves dictation preferences once from the app's private defaults into the App Group,
+    /// so the keyboard extension reads the same speech provider, mode, and cloud consent.
+    public static func migrateToSharedIfNeeded(
+        standard: UserDefaults = .standard, shared: UserDefaults = FlypePreferences.defaults
+    ) {
+        guard standard !== shared, !shared.bool(forKey: "sharedPreferencesMigrated") else { return }
+        let keys = [
+            "speechProvider", "dictationMode", CloudCleanup.consentKey, CloudSpeech.consentKey,
+            "cleanedDefaultAdopted", "parakeetDefaultAdopted",
+        ]
+        for key in keys where shared.object(forKey: key) == nil {
+            if let value = standard.object(forKey: key) { shared.set(value, forKey: key) }
+        }
+        shared.set(true, forKey: "sharedPreferencesMigrated")
+    }
 }
 
 public enum FlypeLanguage: String, Codable, CaseIterable, Sendable {

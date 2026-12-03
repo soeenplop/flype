@@ -58,7 +58,8 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
                     try cache.recoverSwitch(store: store, replaceRecentEmoji: save)
                 }
             }
-            session = try CredentialVault.read()
+            CloudSessionVault.migrateIfNeeded()
+            session = try CloudSessionVault.read()
             if cache.active != session?.user.id.uuidString {
                 try switchAccount(to: session?.user.id.uuidString, importGuest: false)
             }
@@ -133,7 +134,7 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
                     guard self.epoch == operation else { return }
                     session.savedAt = Date()
                     // Switch journal recovers interrupted account changes without mixing dictionaries.
-                    try CredentialVault.save(session)
+                    try CloudSessionVault.save(session)
                     self.deletionConfirmation.signedIn(
                         account: session.user.id, provider: session.user.metadata?.provider)
                     self.session = session
@@ -164,7 +165,7 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
         working = true
         defer { working = false }
         do {
-            try CredentialVault.delete()
+            try CloudSessionVault.delete()
             session = nil
             forgetSubscription()
             cacheReady = false
@@ -203,11 +204,11 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
                 current.providerRefreshToken = providerToken
                 current.providerToken = providerAccessToken
                 current.savedAt = Date()
-                try CredentialVault.save(current)
+                try CloudSessionVault.save(current)
                 session = current
             }
             try await api.deleteAccount(session: current)
-            try CredentialVault.delete()
+            try CloudSessionVault.delete()
             session = nil
             forgetSubscription()
             cacheReady = false
@@ -251,7 +252,7 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
             fresh.savedAt = Date()
             fresh.providerRefreshToken = old.providerRefreshToken
             fresh.providerToken = old.providerToken
-            try CredentialVault.save(fresh)
+            try CloudSessionVault.save(fresh)
             session = fresh
             return fresh
         }
@@ -262,6 +263,10 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
     /// Cleanup needs "Bereinigt", the consent on this device and an account; otherwise the text stays verbatim.
     static func cleanupActive(mode: DictationMode) -> Bool {
         mode == .cleaned && CloudCleanup.isEnabled() && current?.session != nil
+    }
+    /// Cloud speech needs the Cloud provider, explicit consent on this device and a signed-in account.
+    static func cloudSpeechActive(provider: SpeechProvider) -> Bool {
+        provider == .cloud && CloudSpeech.isEnabled() && current?.session != nil
     }
     /// Runs while someone is still speaking: renews an expiring session and opens the connection to the
     /// cleanup function, so neither waits until after the recording. Sends no text.
@@ -274,7 +279,16 @@ final class AccountController: NSObject, ObservableObject, ASWebAuthenticationPr
     }
     /// Returns nil when nothing may be sent: no consent, or nobody signed in.
     static func cloudCleanupToken() async throws -> String? {
-        guard CloudCleanup.isEnabled(), let account = current, var session = account.session else { return nil }
+        guard CloudCleanup.isEnabled() else { return nil }
+        return try await cloudAccessToken()
+    }
+    /// Returns nil when cloud speech has no consent or nobody is signed in.
+    static func cloudSpeechToken() async throws -> String? {
+        guard CloudSpeech.isEnabled() else { return nil }
+        return try await cloudAccessToken()
+    }
+    private static func cloudAccessToken() async throws -> String? {
+        guard let account = current, var session = account.session else { return nil }
         guard !account.needsSignIn else { throw SupabaseAPI.Failure.sessionExpired }
         if session.needsRefresh {
             do {
@@ -551,37 +565,4 @@ extension Data {
 }
 extension Array where Element == PersonalDictionaryEntry {
     fileprivate var sortedEntries: [Element] { sorted { $0.id.uuidString < $1.id.uuidString } }
-}
-private enum CredentialVault {
-    private static var query: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "one.binda.flype.account",
-            kSecAttrAccount as String: "supabase-session",
-        ]
-    }
-    static func read() throws -> CloudSession? {
-        var query = query
-        query[kSecReturnData as String] = true
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = item as? Data else { throw SupabaseAPI.Failure.unavailable }
-        return try JSONDecoder().decode(CloudSession.self, from: data)
-    }
-    static func save(_ session: CloudSession) throws {
-        let data = try JSONEncoder().encode(session)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            var item = query
-            item[kSecValueData as String] = data
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw SupabaseAPI.Failure.unavailable }
-        } else if status != errSecSuccess {
-            throw SupabaseAPI.Failure.unavailable
-        }
-    }
-    static func delete() throws {
-        let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw SupabaseAPI.Failure.unavailable }
-    }
 }

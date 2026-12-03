@@ -66,6 +66,10 @@ begin
   if result->>'applied' <> 'true' or result->'settings'->'recentEmoji' <> '["👨‍👩‍👧‍👦","🇩🇪","1️⃣"]'::jsonb then raise exception 'Emoji history not saved'; end if;
   result := public.flype_write_settings(8, jsonb_set(a,'{dictationLanguage}','"fr"'));
   if result->>'applied' <> 'true' or result->'settings'->'recentEmoji' <> '["👨‍👩‍👧‍👦","🇩🇪","1️⃣"]'::jsonb then raise exception 'Legacy client reset emoji history'; end if;
+  result := public.flype_write_settings(9, a || '{"speechProvider":"cloud"}'::jsonb);
+  if result->>'applied' <> 'true' or result->'settings'->>'speechProvider' <> 'cloud' then raise exception 'Cloud provider choice not saved'; end if;
+  result := public.flype_write_settings(10, jsonb_set(a,'{dictationLanguage}','"fr"'));
+  if result->>'applied' <> 'true' or result->'settings'->>'speechProvider' <> 'cloud' then raise exception 'Legacy client reset cloud provider choice'; end if;
 end $$;
 select set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000002',false);
 do $$ begin

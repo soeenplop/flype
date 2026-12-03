@@ -15,8 +15,9 @@ private final class FlypeAppDelegate: NSObject, UIApplicationDelegate {
 struct FlypeApp: App {
     @UIApplicationDelegateAdaptor(FlypeAppDelegate.self) private var appDelegate
     init() {
+        FlypePreferences.migrateToSharedIfNeeded()
         DictationMode.adoptCleanedDefault()
-        SpeechProvider.adoptParakeetDefault()
+        SpeechProvider.adoptAppleDefault()
     }
 
     var body: some Scene {

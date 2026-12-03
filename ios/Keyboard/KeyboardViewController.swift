@@ -1,3 +1,4 @@
+import AVFoundation
 import FlypeCore
 import SwiftUI
 import UIKit
@@ -129,11 +130,17 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     private struct RenderedMicrophone: Equatable {
         var url: URL?
         var phase: VoiceSessionState.Phase?
+        var inKeyboardReady = false
         var tablet = false
     }
     private var renderedMicrophone = RenderedMicrophone()
     private weak var renderedReturnButton: UIButton?
     private var renderedReturnTitle: String?
+    private var appleSpeechAvailable: Bool?
+    private var appleSpeechCheckedLanguage: FlypeLanguage?
+    private var inKeyboardFallback = false
+    private var inKeyboardError: (message: String, fallbackURL: URL?)?
+    private var effectiveVoiceSession: VoiceSessionState? { InKeyboardDictation.shared.sessionState ?? voiceSession }
 
     override func loadView() {
         let keyboardView = KeyboardInputView(frame: .zero, inputViewStyle: .keyboard)
@@ -158,17 +165,27 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             self, selector: #selector(hostBecameActive), name: .NSExtensionHostDidBecomeActive, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(hostBecameInactive), name: .NSExtensionHostWillResignActive, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(inKeyboardDictationChanged), name: InKeyboardDictation.didChange, object: nil)
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        InKeyboardDictation.shared.releaseIfIdle()
     }
 
     @objc private func hostBecameActive() {
         // App switching does not necessarily repeat the input controller appearance callbacks.
         guard isViewLoaded, view.window != nil else { return }
         isVisible = true
+        if InKeyboardDictation.isSupported { inKeyboardFallback = false }
         restoreInsertionPermit()
         lastSuggestionContext = nil
         synchronizeCapitalization()
+        refreshAppleSpeechAvailability()
         resolveHostForReturn()
         startRefreshTimer()
+        inKeyboardDictationChanged()
         refresh()
     }
 
@@ -176,6 +193,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         finishCorrection(verifyingText: false)
         typedWord = nil
         isVisible = false
+        cancelInKeyboardRecordingIfOpen()
         dismissAlternates()
         hideKeyPreview()
         cancelSwipe()
@@ -220,10 +238,13 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         // iOS only applies this once the keyboard is connected to the text field.
         hasDictationKey = true
         isVisible = true
+        if InKeyboardDictation.isSupported { inKeyboardFallback = false }
         restoreInsertionPermit()
         lastSuggestionContext = nil
         synchronizeCapitalization()
+        refreshAppleSpeechAvailability()
         resolveHostForReturn()
+        inKeyboardDictationChanged()
         refresh()
         // The app signals phase changes and results, so they show without waiting for the timer.
         stateObservation = SessionSignal.state.observe { [weak self] in self?.refresh() }
@@ -247,6 +268,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         // The next time, the emoji pages show again, as on the native keyboard.
         if emojiQuery != nil { endEmojiSearch() }
         isVisible = false
+        cancelInKeyboardRecordingIfOpen()
         dismissAlternates()
         hideKeyPreview()
         cancelSwipe()
@@ -413,10 +435,34 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         #endif
     }
 
-    @objc private func stopFromLevelView() { controlSession() }
+    @objc private func stopFromLevelView() {
+        if InKeyboardDictation.shared.isActive {
+            InKeyboardDictation.shared.stop()
+        } else {
+            controlSession()
+        }
+    }
 
     /// Never debounced: stopping and then cancelling right away must not insert the text.
     @objc private func cancelFromLevelView() {
+        if inKeyboardError != nil {
+            inKeyboardError = nil
+            updateMicrophone()
+            updateAppearance()
+            return
+        }
+        if InKeyboardDictation.shared.isActive {
+            if let requestID = InKeyboardDictation.shared.requestID {
+                try? KeyboardInsertionPermitStore.shared().clear(requestID: requestID)
+                if insertionPermit?.requestID == requestID { insertionPermit = nil }
+            }
+            InKeyboardDictation.shared.cancel()
+            UIAccessibility.post(
+                notification: .announcement, argument: L10n.text("Abgebrochen. Die Aufnahme wurde gelöscht."))
+            updateMicrophone()
+            updateAppearance()
+            return
+        }
         guard hasFullAccess, let session = voiceSession, let requestID = session.dictationID else { return }
         cancelledRequestID = requestID
         try? KeyboardInsertionPermitStore.shared().clear(requestID: requestID)
@@ -457,6 +503,10 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             meterTimer?.invalidate()
             return
         }
+        if let state = InKeyboardDictation.shared.sessionState, state.phase == .recording {
+            recordingView.update(state)
+            return
+        }
         do {
             guard let state = try VoiceSessionStore.shared().state(), state.phase == .recording,
                 state.dictationID != cancelledRequestID
@@ -476,13 +526,16 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     }
 
     private func updateRecordingView() {
-        let recording = voiceSession?.phase == .recording && hasFullAccess
-        let processing = voiceSession?.phase.isWorking == true && hasFullAccess
+        let activeSession = effectiveVoiceSession
+        let recording = activeSession?.phase == .recording && hasFullAccess
+        let processing = activeSession?.phase.isWorking == true && hasFullAccess
+        let showingError = inKeyboardError != nil && !recording && !processing && hasFullAccess
+        let showingOverlay = recording || processing || showingError
         let searching = showsEmoji && emojiQuery != nil
         let barHeight = (suggestionHeight?.constant ?? 44) + 2
         // Without the word row, the top keys keep a margin to the edge, as on the native keyboard.
         let keysTop: CGFloat =
-            !usesTabletLayout && !recording && !processing && !showsEmoji && suggestionBar.isHidden ? 10 : 0
+            !usesTabletLayout && !showingOverlay && !showsEmoji && suggestionBar.isHidden ? 10 : 0
         rootTop?.constant = keysTop
         // On iPad the word row takes its height from the keys, so the keyboard stays as high as the native one.
         // The emoji pages are as high as the letters with their word row, so switching keeps the keyboard's height.
@@ -490,7 +543,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         let desiredHeight: CGFloat =
             usesTabletLayout
             ? tabletKeysHeight
-            : recording || processing
+            : showingOverlay
                 ? 216
                 : searching
                     ? 216 + EmojiSearchBar.height + root.spacing
@@ -500,13 +553,19 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             preferredContentSize = CGSize(width: view.bounds.width, height: desiredHeight)
             inputView?.invalidateIntrinsicContentSize()
         }
-        root.isHidden = recording || processing || (showsEmoji && !searching)
-        emojiView.isHidden = recording || processing || !showsEmoji || searching
+        root.isHidden = showingOverlay || (showsEmoji && !searching)
+        emojiView.isHidden = showingOverlay || !showsEmoji || searching
         emojiSearchBar.isHidden = !searching
-        recordingView.isHidden = !(recording || processing)
-        if let phase = voiceSession?.phase, recording || processing { recordingView.show(phase: phase) }
-        if recording, let voiceSession {
-            recordingView.update(voiceSession)
+        recordingView.isHidden = !showingOverlay
+        if let error = inKeyboardError, showingError {
+            recordingView.showError(error.message, fallbackURL: error.fallbackURL) { [weak self] url in
+                self?.prepareAppLaunch(url: url) ?? false
+            }
+        } else if let phase = activeSession?.phase, recording || processing {
+            recordingView.show(phase: phase)
+        }
+        if recording, let activeSession {
+            recordingView.update(activeSession)
             if isVisible, meterTimer?.isValid != true {
                 meterTimer = Timer.scheduledTimer(
                     timeInterval: 0.033, target: self, selector: #selector(refreshMeter), userInfo: nil, repeats: true)
@@ -646,7 +705,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
 
     private func updateLanguageMenu() {
         guard let spaceButton else { return }
-        let locked = voiceSession?.phase == .recording || voiceSession?.phase.isWorking == true
+        let locked = effectiveVoiceSession?.phase == .recording || effectiveVoiceSession?.phase.isWorking == true
         let state = "\(language.rawValue)/\(FlypeLanguage.interface().rawValue)/\(locked)"
         guard languageMenuState != state || spaceButton.menu == nil else { return }
         languageMenuState = state
@@ -661,6 +720,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
                     primaryLanguage = value.localeIdentifier
                     wordSuggestions.selectedLanguage = value
                     lastSuggestionContext = nil
+                    refreshAppleSpeechAvailability()
                     updateLanguageMenu()
                     buildKeys()
                     scheduleSuggestions()
@@ -1770,7 +1830,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         suggestionsExcluded = excluded
         updateSuggestionBarVisibility()
         cancelSuggestions()
-        guard !excluded, voiceSession?.phase != .recording else { return }
+        guard !excluded, effectiveVoiceSession?.phase != .recording else { return }
         // UITextChecker is main-actor isolated. Let a rapid typing burst finish
         // before doing spelling work on the same thread that delivers touches.
         suggestionPending = true
@@ -1794,7 +1854,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             let candidates = await self.wordSuggestions.candidates(for: context)
             // The user can type, move the cursor or switch fields while the worker runs.
             guard !Task.isCancelled, self.isVisible, !self.suggestionTouchActive,
-                self.voiceSession?.phase != .recording, !self.suggestionsExcluded,
+                self.effectiveVoiceSession?.phase != .recording, !self.suggestionsExcluded,
                 self.currentDocumentID == documentID, self.wordSuggestions.selectedLanguage == language,
                 self.hasFullAccess == fullAccess, self.textDocumentProxy.selectedText?.isEmpty != false,
                 context
@@ -1971,6 +2031,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             primaryLanguage = selected.localeIdentifier
             wordSuggestions.selectedLanguage = selected
             lastSuggestionContext = nil
+            refreshAppleSpeechAvailability()
             buildKeys()
         }
         updateLanguageMenu()
@@ -2019,9 +2080,10 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             #endif
         }
         if isVisible, let documentID = currentDocumentID {
+            let activeSession = effectiveVoiceSession
             let activeRequest =
-                (voiceSession?.phase == .recording || voiceSession?.phase.isWorking == true)
-                ? voiceSession?.dictationID : nil
+                (activeSession?.phase == .recording || activeSession?.phase.isWorking == true)
+                ? activeSession?.dictationID : nil
             let previous = insertionPermit
             insertionPermit?.observe(
                 documentID: documentID, activeRequestID: activeRequest, completedRequestID: pending?.keyboardRequestID)
@@ -2063,34 +2125,179 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         let request = startRequest
         // Rendering depends only on these; the closures read everything else when they run.
         let tablet = usesTabletLayout
-        let state = RenderedMicrophone(url: request?.url, phase: voiceSession?.phase, tablet: tablet)
+        let activeSession = effectiveVoiceSession
+        let inKeyboardReady = activeSession == nil && inKeyboardCaptureMode() != nil
+        let state = RenderedMicrophone(
+            url: request?.url, phase: activeSession?.phase, inKeyboardReady: inKeyboardReady, tablet: tablet)
         guard state != renderedMicrophone else { return }
         renderedMicrophone = state
         launchHost?.rootView = DictationLaunchLink(
-            url: request?.url, session: voiceSession,
+            url: request?.url, session: activeSession, inKeyboardReady: inKeyboardReady,
             action: { [weak self] in
-                self?.controlSession()
+                guard let self else { return }
+                if InKeyboardDictation.shared.isActive {
+                    InKeyboardDictation.shared.stop()
+                } else if self.voiceSession != nil {
+                    self.controlSession()
+                } else if let mode = self.inKeyboardCaptureMode() {
+                    self.startInKeyboardDictation(mode: mode)
+                }
             },
             willOpen: { [weak self] requestedURL in
-                guard let self, let request, request.url == requestedURL, request.isValid(at: Date()),
-                    self.hasFullAccess, self.pendingStartID == nil, let document = self.currentDocumentID
-                else { return false }
-                do {
-                    // A refresh may have issued another request since this Link was rendered.
-                    // Publish the exact tapped request immediately before opening the app,
-                    // then freeze refreshes until the app acknowledges it or the launch times out.
-                    try KeyboardStartStore.shared().issue(request)
-                    self.saveFieldContext(requestID: request.id)
-                    self.startRequest = request
-                    self.pendingStartID = request.id
-                    self.commandSentAt = Date()
-                    self.setInsertionPermit(
-                        KeyboardInsertionPermit(requestID: request.id, documentID: document, awaitingReturn: true))
-                    return true
-                } catch {
-                    return false
-                }
+                self?.prepareAppLaunch(url: requestedURL, expectedRequest: request) ?? false
             }, tablet: tablet)
+    }
+
+    private func prepareAppLaunch(url requestedURL: URL, expectedRequest: KeyboardStartRequest? = nil) -> Bool {
+        let request = expectedRequest ?? startRequest
+        guard let request, request.url == requestedURL, request.isValid(at: Date()),
+            hasFullAccess, pendingStartID == nil, let document = currentDocumentID
+        else { return false }
+        do {
+            // A refresh may have issued another request since this Link was rendered.
+            // Publish the exact tapped request immediately before opening the app,
+            // then freeze refreshes until the app acknowledges it or the launch times out.
+            try KeyboardStartStore.shared().issue(request)
+            saveFieldContext(requestID: request.id)
+            startRequest = request
+            pendingStartID = request.id
+            commandSentAt = Date()
+            inKeyboardError = nil
+            setInsertionPermit(
+                KeyboardInsertionPermit(requestID: request.id, documentID: document, awaitingReturn: true))
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - In-keyboard dictation
+
+    private func refreshAppleSpeechAvailability() {
+        let currentLanguage = language
+        guard appleSpeechCheckedLanguage != currentLanguage || appleSpeechAvailable == nil else { return }
+        appleSpeechCheckedLanguage = currentLanguage
+        Task { [weak self] in
+            let available = await AppleSpeechEngine.isAvailable(language: currentLanguage)
+            guard let self, self.language == currentLanguage else { return }
+            if self.appleSpeechAvailable != available {
+                self.appleSpeechAvailable = available
+                self.updateMicrophone()
+            }
+        }
+    }
+
+    /// Apple and Cloud speech run directly inside the keyboard extension via WKWebView capture;
+    /// Parakeet (and any fallback case) opens the main app instead.
+    private func inKeyboardCaptureMode() -> InKeyboardDictation.CaptureMode? {
+        #if DEBUG
+            if FlypePreferences.defaults.bool(forKey: "debugAppDictation") { return nil }
+        #endif
+        guard hasFullAccess, !inKeyboardFallback, InKeyboardDictation.isSupported,
+            AVAudioApplication.shared.recordPermission == .granted
+        else { return nil }
+        let options = DictationOptions.current()
+        switch options.provider {
+        case .parakeet:
+            return nil
+        case .apple:
+            return appleSpeechAvailable == true ? .apple : nil
+        case .cloud:
+            guard CloudSpeech.isEnabled(), (try? CloudSessionVault.read()) != nil else { return nil }
+            return .cloud
+        }
+    }
+
+    private func startInKeyboardDictation(mode: InKeyboardDictation.CaptureMode) {
+        guard hasFullAccess, !InKeyboardDictation.shared.isActive, voiceSession == nil,
+            let document = currentDocumentID
+        else { return }
+        inKeyboardError = nil
+        let request = UUID()
+        let context = DictationFieldContext(
+            requestID: request,
+            text: textDocumentProxy.documentContextBeforeInput ?? "",
+            following: textDocumentProxy.documentContextAfterInput ?? "")
+        setInsertionPermit(KeyboardInsertionPermit(requestID: request, documentID: document, awaitingReturn: false))
+        InKeyboardDictation.shared.start(
+            request: request, mode: mode, options: DictationOptions.current(),
+            fieldContext: context, in: view)
+        updateMicrophone()
+        updateAppearance()
+    }
+
+    private func cancelInKeyboardRecordingIfOpen() {
+        guard InKeyboardDictation.shared.isRecordingOrStarting else { return }
+        if let requestID = InKeyboardDictation.shared.requestID {
+            try? KeyboardInsertionPermitStore.shared().clear(requestID: requestID)
+            if insertionPermit?.requestID == requestID { insertionPermit = nil }
+        }
+        InKeyboardDictation.shared.cancel()
+    }
+
+    @objc private func inKeyboardDictationChanged() {
+        let inKeyboard = InKeyboardDictation.shared
+        if inKeyboard.startFailure != nil {
+            if let requestID = inKeyboard.requestID {
+                try? KeyboardInsertionPermitStore.shared().clear(requestID: requestID)
+                if insertionPermit?.requestID == requestID { insertionPermit = nil }
+            }
+            inKeyboard.clearStartFailure()
+            inKeyboardFallback = true
+            try? refreshLaunchRequest()
+            inKeyboardError = (L10n.text("Aufnahme direkt in der Tastatur nicht möglich."), startRequest?.url)
+            updateMicrophone()
+            updateAppearance()
+            return
+        }
+        if case .finished(let text) = inKeyboard.phase {
+            let requestID = inKeyboard.requestID
+            inKeyboard.clearTerminalState()
+            handleInKeyboardTranscript(text, requestID: requestID)
+            return
+        }
+        if case .failed(let message) = inKeyboard.phase {
+            if let requestID = inKeyboard.requestID {
+                try? KeyboardInsertionPermitStore.shared().clear(requestID: requestID)
+                if insertionPermit?.requestID == requestID { insertionPermit = nil }
+            }
+            inKeyboard.clearTerminalState()
+            inKeyboardError = (L10n.text(message), nil)
+            updateMicrophone()
+            updateAppearance()
+            return
+        }
+        updateMicrophone()
+        updateAppearance()
+    }
+
+    private func handleInKeyboardTranscript(_ text: String, requestID: UUID?) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            updateMicrophone()
+            updateAppearance()
+            return
+        }
+        if isVisible, let requestID,
+            insertionPermit?.allows(requestID: requestID, documentID: currentDocumentID) == true
+        {
+            isInserting = true
+            defer { isInserting = false }
+            try? KeyboardInsertionPermitStore.shared().clear(requestID: requestID)
+            insertionPermit = nil
+            let before = textDocumentProxy.documentContextBeforeInput
+            let after = textDocumentProxy.documentContextAfterInput
+            insertText(
+                DictationFieldContext.separator(before: trimmed, after: before) + trimmed
+                    + DictationFieldContext.trailingSeparator(after: trimmed, following: after))
+            SessionSignal.practiceInserted.post()
+            updateMicrophone()
+            updateAppearance()
+            return
+        }
+        // The user switched fields or dismissed the keyboard while processing; keep it available for manual insert.
+        try? ResultStore.shared().publish(DictationResult(text: trimmed, keyboardRequestID: requestID))
+        refresh()
     }
 
     /// Dictation still works without it, so a failure here must not stop the start.

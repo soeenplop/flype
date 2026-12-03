@@ -1,14 +1,35 @@
 import Foundation
 
 public enum SpeechProvider: String, Codable, CaseIterable, Sendable {
-    case apple, parakeet
-    public var title: String { self == .apple ? "Apple" : "Parakeet" }
+    case apple, parakeet, cloud
+    public var title: String {
+        switch self {
+        case .apple: "Apple"
+        case .parakeet: "Parakeet"
+        case .cloud: "Cloud"
+        }
+    }
+
+    public static var platformDefault: SpeechProvider {
+        #if os(iOS)
+            return .apple
+        #else
+            return .parakeet
+        #endif
+    }
 
     /// Adopt the new default once on existing installations; later choices remain untouched.
-    public static func adoptParakeetDefault(defaults: UserDefaults = .standard) {
+    public static func adoptParakeetDefault(defaults: UserDefaults = FlypePreferences.defaults) {
         guard !defaults.bool(forKey: "parakeetDefaultAdopted") else { return }
         defaults.set(Self.parakeet.rawValue, forKey: "speechProvider")
         defaults.set(true, forKey: "parakeetDefaultAdopted")
+    }
+
+    /// Adopt Apple speech once on iOS so in-keyboard dictation works right away; later choices stay untouched.
+    public static func adoptAppleDefault(defaults: UserDefaults = FlypePreferences.defaults) {
+        guard !defaults.bool(forKey: "iosAppleDefaultAdopted") else { return }
+        defaults.set(Self.apple.rawValue, forKey: "speechProvider")
+        defaults.set(true, forKey: "iosAppleDefaultAdopted")
     }
 }
 /// The key held to dictate on the Mac, as its hardware key code, so any key works on any keyboard layout.
@@ -49,7 +70,7 @@ public enum DictationMode: String, Codable, CaseIterable, Sendable {
     public var title: String { self == .verbatim ? "Wörtlich" : "Bereinigt" }
 
     /// Adopt the new default once on existing installations; later choices remain untouched.
-    public static func adoptCleanedDefault(defaults: UserDefaults = .standard) {
+    public static func adoptCleanedDefault(defaults: UserDefaults = FlypePreferences.defaults) {
         guard !defaults.bool(forKey: "cleanedDefaultAdopted") else { return }
         defaults.set(Self.cleaned.rawValue, forKey: "dictationMode")
         defaults.set(true, forKey: "cleanedDefaultAdopted")
@@ -67,10 +88,10 @@ public struct DictationOptions: Sendable {
         self.language = language
     }
     public static func current(
-        defaults: UserDefaults = .standard, languageDefaults: UserDefaults = FlypePreferences.defaults
+        defaults: UserDefaults = FlypePreferences.defaults, languageDefaults: UserDefaults = FlypePreferences.defaults
     ) -> DictationOptions {
         DictationOptions(
-            provider: SpeechProvider(rawValue: defaults.string(forKey: "speechProvider") ?? "parakeet") ?? .parakeet,
+            provider: SpeechProvider(rawValue: defaults.string(forKey: "speechProvider") ?? "") ?? .platformDefault,
             mode: DictationMode(rawValue: defaults.string(forKey: "dictationMode") ?? "cleaned") ?? .cleaned,
             language: FlypeLanguage.recognition(defaults: languageDefaults))
     }

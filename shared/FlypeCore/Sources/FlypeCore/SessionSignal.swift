@@ -10,6 +10,8 @@ public enum SessionSignal: String, Sendable {
     /// The app changed the session phase or published a result.
     case state = "group.one.binda.flype.shared.state"
     case recentEmoji = "group.one.binda.flype.shared.recentEmoji"
+    /// The keyboard inserted a dictation it recorded itself, so setup can confirm the practice test.
+    case practiceInserted = "group.one.binda.flype.shared.practiceInserted"
 
     public func post() { notify_post(rawValue) }
 

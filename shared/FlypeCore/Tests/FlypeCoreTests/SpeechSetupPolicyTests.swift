@@ -20,6 +20,16 @@ final class SpeechSetupPolicyTests: XCTestCase {
         XCTAssertEqual(
             SpeechSetupPolicy.requirement(provider: .apple, parakeetInstalled: false, appleAvailable: true), .ready)
     }
+    func testReadyCloudProviderNeverRequiresLocalDownload() {
+        XCTAssertEqual(
+            SpeechSetupPolicy.requirement(
+                provider: .cloud, parakeetInstalled: false, appleAvailable: false, cloudReady: true),
+            .ready)
+        XCTAssertEqual(
+            SpeechSetupPolicy.requirement(
+                provider: .cloud, parakeetInstalled: false, appleAvailable: true, cloudReady: false),
+            .choice)
+    }
     func testDownloadIsMandatoryWithoutAppleRecognition() {
         for provider in SpeechProvider.allCases {
             XCTAssertEqual(

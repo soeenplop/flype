@@ -22,7 +22,8 @@ final class SpeechSetupController: ObservableObject {
         parakeetInstalled = installed
         appleAvailable = apple
         requirement = SpeechSetupPolicy.requirement(
-            provider: DictationOptions.current().provider, parakeetInstalled: installed, appleAvailable: apple)
+            provider: DictationOptions.current().provider, parakeetInstalled: installed, appleAvailable: apple,
+            cloudReady: AccountController.cloudSpeechActive(provider: .cloud))
         // The app ended during a download, and the system may have continued it. Show that and finish it.
         let pending = await ParakeetModelStore.shared.isDownloadPending()
         if resumePolicy.consume(pending: pending) { download() }
@@ -42,7 +43,7 @@ final class SpeechSetupController: ObservableObject {
                         self.progress = value
                     }
                 }
-                UserDefaults.standard.set(SpeechProvider.parakeet.rawValue, forKey: "speechProvider")
+                FlypePreferences.defaults.set(SpeechProvider.parakeet.rawValue, forKey: "speechProvider")
             } catch  where Task.isCancelled {
                 // URLSession reports a cancelled download as its own error instead of CancellationError.
                 message = "Abgebrochen. Du kannst den Download jederzeit neu starten."
@@ -61,7 +62,7 @@ final class SpeechSetupController: ObservableObject {
     func cancelDownload() { downloadTask?.cancel() }
 
     func useApple() {
-        UserDefaults.standard.set(SpeechProvider.apple.rawValue, forKey: "speechProvider")
+        FlypePreferences.defaults.set(SpeechProvider.apple.rawValue, forKey: "speechProvider")
         Task { await refresh() }
     }
 
@@ -70,7 +71,7 @@ final class SpeechSetupController: ObservableObject {
         do {
             try await ParakeetSpeechEngine.unload()
             try await ParakeetModelStore.shared.delete()
-            UserDefaults.standard.set(SpeechProvider.apple.rawValue, forKey: "speechProvider")
+            FlypePreferences.defaults.set(SpeechProvider.apple.rawValue, forKey: "speechProvider")
             message = "Modell gelöscht."
         } catch { message = error.localizedDescription }
         await refresh()

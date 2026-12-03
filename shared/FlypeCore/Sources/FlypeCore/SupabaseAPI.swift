@@ -37,7 +37,16 @@ public struct CloudSession: Codable, Sendable {
 /// The opt-in stays on this device, so a new device never starts sending text on its own.
 public enum CloudCleanup {
     public static let consentKey = "cloudCleanupConsent"
-    public static func isEnabled(defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: consentKey) }
+    public static func isEnabled(defaults: UserDefaults = FlypePreferences.defaults) -> Bool {
+        defaults.bool(forKey: consentKey)
+    }
+}
+/// The opt-in stays on this device, so a new device never starts sending audio on its own.
+public enum CloudSpeech {
+    public static let consentKey = "cloudSpeechConsent"
+    public static func isEnabled(defaults: UserDefaults = FlypePreferences.defaults) -> Bool {
+        defaults.bool(forKey: consentKey)
+    }
 }
 public struct CloudDictionary: Codable, Sendable {
     public let revision: Int
@@ -219,6 +228,54 @@ public struct SupabaseAPI: Sendable {
         request.timeoutInterval = 5
         request.setValue(Self.publicKey, forHTTPHeaderField: "apikey")
         _ = try? await session.data(for: request)
+    }
+    /// Opens the connection and wakes the transcription function while someone is still speaking.
+    public func warmTranscribe() async {
+        var request = URLRequest(url: Self.projectURL.appendingPathComponent("functions/v1/cloud-transcribe"))
+        request.httpMethod = "GET"
+        request.timeoutInterval = 5
+        request.setValue(Self.publicKey, forHTTPHeaderField: "apikey")
+        _ = try? await session.data(for: request)
+    }
+    /// Uploads audio to the cloud transcription Edge Function (OpenAI gpt-4o-transcribe).
+    public func transcribeDictation(
+        token: String, audio: Data, filename: String = "dictation.m4a", mimeType: String = "audio/mp4",
+        language: FlypeLanguage, duration: TimeInterval
+    ) async throws -> String {
+        struct Result: Decodable { let text: String }
+        let boundary = "FlypeBoundary-\(UUID().uuidString)"
+        var body = Data()
+        func append(_ string: String) { body.append(Data(string.utf8)) }
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"language\"\r\n\r\n")
+        append("\(language.rawValue)\r\n")
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"duration\"\r\n\r\n")
+        append(String(format: "%.2f", max(0, duration)) + "\r\n")
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n")
+        append("Content-Type: \(mimeType)\r\n\r\n")
+        body.append(audio)
+        append("\r\n--\(boundary)--\r\n")
+
+        var request = URLRequest(url: Self.projectURL.appendingPathComponent("functions/v1/cloud-transcribe"))
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.timeoutInterval = 30
+        request.setValue(Self.publicKey, forHTTPHeaderField: "apikey")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        let (responseData, response) = try await session.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw Failure.unavailable }
+        if status == 401 { throw Failure.unauthorized }
+        if status == 400 { throw Failure.rejected }
+        if status == 404 { throw Failure.setupRequired }
+        if status == 429 {
+            let scope = (try? JSONDecoder().decode(LimitBody.self, from: responseData))?.scope
+            throw scope == "week" ? Failure.weeklyLimitReached : Failure.limitReached
+        }
+        guard (200...299).contains(status) else { throw Failure.unavailable }
+        return try JSONDecoder().decode(Result.self, from: responseData).text
     }
     private struct Empty: Decodable {}
     private struct LimitBody: Decodable { let scope: String? }

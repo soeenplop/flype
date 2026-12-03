@@ -15,6 +15,38 @@ final class ParakeetDefaultTests: XCTestCase {
         SpeechProvider.adoptParakeetDefault(defaults: defaults)
         XCTAssertEqual(defaults.string(forKey: "speechProvider"), "apple")
     }
+    func testAppleDefaultMigrationOnIOSRunsOnceAndPreservesLaterChoices() {
+        let name = "AppleDefaultTests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("parakeet", forKey: "speechProvider")
+        SpeechProvider.adoptAppleDefault(defaults: defaults)
+        XCTAssertEqual(defaults.string(forKey: "speechProvider"), "apple")
+        defaults.set("cloud", forKey: "speechProvider")
+        SpeechProvider.adoptAppleDefault(defaults: defaults)
+        XCTAssertEqual(defaults.string(forKey: "speechProvider"), "cloud")
+    }
+    func testSharedPreferencesMigrationCopiesLegacyKeysOnce() {
+        let stdName = "StdPrefs-" + UUID().uuidString
+        let sharedName = "SharedPrefs-" + UUID().uuidString
+        let std = UserDefaults(suiteName: stdName)!
+        let shared = UserDefaults(suiteName: sharedName)!
+        defer {
+            std.removePersistentDomain(forName: stdName)
+            shared.removePersistentDomain(forName: sharedName)
+        }
+        std.set("parakeet", forKey: "speechProvider")
+        std.set("verbatim", forKey: "dictationMode")
+        std.set(true, forKey: CloudCleanup.consentKey)
+        FlypePreferences.migrateToSharedIfNeeded(standard: std, shared: shared)
+        XCTAssertEqual(shared.string(forKey: "speechProvider"), "parakeet")
+        XCTAssertEqual(shared.string(forKey: "dictationMode"), "verbatim")
+        XCTAssertTrue(shared.bool(forKey: CloudCleanup.consentKey))
+        // Subsequent changes in shared stay intact if migrate is called again.
+        shared.set("cloud", forKey: "speechProvider")
+        FlypePreferences.migrateToSharedIfNeeded(standard: std, shared: shared)
+        XCTAssertEqual(shared.string(forKey: "speechProvider"), "cloud")
+    }
     func testParakeetIsTheDefaultForNewInstallationsAndSettings() {
         let name = "ParakeetDefaultTests-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!

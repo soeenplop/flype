@@ -6,16 +6,23 @@ struct ProcessingSettingsView: View {
     @ObservedObject var account: AccountController
     @ObservedObject var speechSetup: SpeechSetupController
     var onSetup: () -> Void
-    @AppStorage("speechProvider") private var provider = SpeechProvider.parakeet.rawValue
+    @AppStorage("speechProvider", store: FlypePreferences.defaults) private var provider = SpeechProvider
+        .platformDefault.rawValue
     @State private var confirmingDelete = false
     private var locked: Bool { dictation.busy || dictation.sessionActive || speechSetup.downloading }
-    private var selectableProviders: [SpeechProvider] {
-        SpeechProvider.allCases.filter {
-            provider == $0.rawValue || ($0 == .parakeet ? speechSetup.parakeetInstalled : speechSetup.appleAvailable)
-        }
-    }
     var body: some View {
         Form {
+            Section(L10n.text("Spracherkennung")) {
+                SpeechProviderPicker(account: account, speechSetup: speechSetup, locked: locked)
+                if provider == SpeechProvider.parakeet.rawValue && !speechSetup.parakeetInstalled {
+                    Text(
+                        L10n.text(
+                            "Parakeet ist ausgewählt, aber auf diesem Gerät noch nicht geladen. Bis dahin nutzt Flype die Apple-Spracherkennung."
+                        )
+                    )
+                    .font(.footnote)
+                }
+            }
             Section(L10n.text("Dein Schreibstil")) {
                 CleanupModePicker(account: account).disabled(dictation.busy)
             }
@@ -41,26 +48,6 @@ struct ProcessingSettingsView: View {
             }
             Section {
                 DisclosureGroup(L10n.text("Weitere Einstellungen")) {
-                    Picker(L10n.text("Spracherkennung"), selection: $provider) {
-                        // Menu pickers ignore a disabled option, so an unusable choice is not offered.
-                        ForEach(selectableProviders, id: \.rawValue) { value in
-                            Text(L10n.text(value.title)).tag(value.rawValue)
-                        }
-                    }.disabled(locked)
-                    Text(
-                        L10n.text(
-                            "Parakeet ist voreingestellt und arbeitet lokal auf deinem Gerät. Die Apple-Spracherkennung steht als Alternative bereit, sofern dein Gerät sie unterstützt."
-                        )
-                    )
-                    .font(.footnote).foregroundStyle(.secondary)
-                    if provider == SpeechProvider.parakeet.rawValue && !speechSetup.parakeetInstalled {
-                        Text(
-                            L10n.text(
-                                "Parakeet ist ausgewählt, aber auf diesem Gerät noch nicht geladen. Bis dahin nutzt Flype die Apple-Spracherkennung."
-                            )
-                        )
-                        .font(.footnote)
-                    }
                     Label(
                         L10n.text(
                             speechSetup.parakeetInstalled

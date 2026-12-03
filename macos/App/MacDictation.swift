@@ -111,9 +111,19 @@ final class MacDictation: ObservableObject {
         original = ""
         cleanupNotice = nil
         options = DictationOptions.current()
-        let engine: any SpeechRecognitionEngine =
-            options.provider == .parakeet && ParakeetModelStore.isAvailable
-            ? ParakeetSpeechEngine() : AppleSpeechEngine(language: options.language)
+        let engine: any SpeechRecognitionEngine
+        if options.provider == .cloud && AccountController.cloudSpeechActive(provider: .cloud) {
+            engine = CloudSpeechEngine(language: options.language) {
+                guard let token = try await AccountController.cloudSpeechToken() else {
+                    throw SupabaseAPI.Failure.unauthorized
+                }
+                return token
+            }
+        } else if options.provider == .parakeet && ParakeetModelStore.isAvailable {
+            engine = ParakeetSpeechEngine()
+        } else {
+            engine = AppleSpeechEngine(language: options.language)
+        }
         self.engine = engine
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("flype-mac-" + id.uuidString + ".caf")
         self.file = file

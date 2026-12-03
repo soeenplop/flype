@@ -366,15 +366,9 @@ private struct MacHomeView: View {
             }
             Section {
                 DisclosureGroup(L10n.text("Weitere Einstellungen")) {
-                    Picker(L10n.text("Spracherkennung"), selection: $provider) {
-                        if speechSetup.appleAvailable || provider == "apple" {
-                            Text(L10n.text("Apple")).tag("apple")
-                        }
-                        if speechSetup.parakeetInstalled || provider == "parakeet" {
-                            Text(L10n.text("Parakeet")).tag("parakeet")
-                        }
-                    }
-                    .disabled(dictation.recording || dictation.busy)
+                    SpeechProviderPicker(
+                        account: account, speechSetup: speechSetup,
+                        locked: dictation.recording || dictation.busy, noteFont: .caption)
                     if !speechSetup.parakeetInstalled {
                         Text(L10n.text("Download: 632 MB")).font(.caption).foregroundStyle(.secondary)
                     }

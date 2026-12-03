@@ -20,6 +20,10 @@ struct PrivacyView: View {
                 "Wählst du „Bereinigt“, geht jede Transkription mit bis zu 200 Zeichen vor und nach dem Cursor und passenden Begriffen aus deinen Wörtern über Supabase an OpenAI und wird dort von einem KI-Modell verarbeitet. Flype speichert den Text nicht, nur die Anzahl deiner Anfragen und Zeichen für das Nutzungslimit."
             )
             item(
+                "Cloud-Spracherkennung",
+                "Wählst du „Cloud“ als Spracherkennung, wird jede Aufnahme über Supabase an OpenAI (gpt-4o-transcribe) gesendet und dort in Text umgewandelt. Flype speichert keine Aufnahmen, nur deine Nutzung für das Limit."
+            )
+            item(
                 "Mikrofon",
                 "Flype nimmt nur nach deinem Start auf und zeigt das deutlich an. Aufnahmen werden nach der Verarbeitung oder beim Abbrechen gelöscht."
             )
@@ -83,7 +87,7 @@ struct PrivacyView: View {
                 if let notice { Text(L10n.text(notice)).font(.subheadline) }
                 Text(
                     L10n.text(
-                        "Nach dem ersten Start bleibt das Mikrofon für weitere Transkriptionen bereit, ohne dass zwischen den Transkriptionen Audio gespeichert wird. Das endet, wenn du es in Flype ausschaltest, dein Gerät sperrst oder die Flype-Tastatur fünf Minuten nicht nutzt."
+                        "Mit Apple- oder Cloud-Spracherkennung nimmt die Tastatur direkt auf, ohne deine App zu verlassen. Mit Parakeet öffnet sich Flype kurz und hält das Mikrofon für weitere Transkriptionen bereit."
                     )
                 )
                 .font(.footnote).foregroundStyle(.secondary)

@@ -132,12 +132,21 @@ obj("dependency", "PBXTargetDependency", target=ref("keyboard"), targetProxy=ref
 obj("embed-file", "PBXBuildFile", fileRef=ref("FlypeKeyboard.appex"), settings='{ ATTRIBUTES = (RemoveHeadersOnCopy, ); }')
 obj("embed", "PBXCopyFilesBuildPhase", buildActionMask="2147483647", dstPath='""', dstSubfolderSpec="13", files=array([ref("embed-file")]), name='"Embed App Extensions"', runOnlyForDeploymentPostprocessing="0")
 
+# Extension-safe shared services compiled into both the iOS app and keyboard extension.
+keyboard_shared_names = {
+    "DictionaryAudioVerifier.swift",
+    "DictionaryCorrectionService.swift",
+    "SpeechRecognitionEngine.swift",
+    "TextCleanupService.swift",
+}
+
 for target, folder, product, product_type in (
     ("app", "App", "Flype.app", "com.apple.product-type.application"),
     ("keyboard", "Keyboard", "FlypeKeyboard.appex", "com.apple.product-type.app-extension"),
 ):
     files = []
-    for path in sources[folder] + (sources["SharedApp"] if target == "app" else []):
+    shared_paths = sources["SharedApp"] if target == "app" else [p for p in sources["SharedApp"] if p.name in keyboard_shared_names]
+    for path in sources[folder] + shared_paths:
         name = str(path.relative_to(ROOT))
         files.append(obj(target + name, "PBXBuildFile", fileRef=ref(name)))
     obj(target + "sources", "PBXSourcesBuildPhase", buildActionMask="2147483647", files=array(files), runOnlyForDeploymentPostprocessing="0")
@@ -185,6 +194,7 @@ for folder, name, package in (("App", "Flype", "APPL"), ("Keyboard", "Flype", "X
                      "UISupportedInterfaceOrientations~ipad": ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationPortraitUpsideDown", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"],
                      "UISupportedInterfaceOrientations": ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]})
     else:
+        info["NSMicrophoneUsageDescription"] = "Flype nimmt deine Stimme direkt in der Tastatur für Transkriptionen auf."
         info["NSExtension"] = {"NSExtensionPointIdentifier": "com.apple.keyboard-service",
                                "NSExtensionPrincipalClass": "$(PRODUCT_MODULE_NAME).KeyboardViewController",
                                "NSExtensionAttributes": {"IsASCIICapable": True, "PrefersRightToLeft": False,

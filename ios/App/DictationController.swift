@@ -73,24 +73,33 @@ final class DictationController: NSObject, ObservableObject {
                 }
                 try Task.checkCancellation()
                 guard operationID == operation else { return }
-                // A synced choice can reach a device without the model. Dictation then uses Apple recognition
-                // where it exists; the setup screen covers the devices where it does not.
+                // A synced choice can reach a device without the model or cloud consent.
+                // Dictation then uses the selected provider when ready, or falls back cleanly.
                 let parakeetReady = await ParakeetModelStore.shared.isInstalled()
-                let useParakeet: Bool
-                if parakeetReady && options.provider == .parakeet {
-                    useParakeet = true
-                } else if await AppleSpeechEngine.isAvailable(language: options.language) {
-                    useParakeet = false
+                let cloudReady = AccountController.cloudSpeechActive(provider: options.provider)
+                let appleReady = await AppleSpeechEngine.isAvailable(language: options.language)
+                try Task.checkCancellation()
+                guard operationID == operation else { return }
+                let engine: any SpeechRecognitionEngine
+                if options.provider == .cloud && cloudReady {
+                    engine = CloudSpeechEngine(language: options.language) {
+                        guard let token = try await AccountController.cloudSpeechToken() else {
+                            throw SupabaseAPI.Failure.unauthorized
+                        }
+                        return token
+                    }
+                } else if options.provider == .parakeet && parakeetReady {
+                    engine = ParakeetSpeechEngine()
+                } else if appleReady {
+                    usesStandardRecognition = options.provider == .parakeet
+                    engine = AppleSpeechEngine(language: options.language)
                 } else if parakeetReady {
-                    useParakeet = true
+                    engine = ParakeetSpeechEngine()
+                } else if options.provider == .cloud {
+                    throw DictationError.cloudNotReady
                 } else {
                     throw ParakeetModelStore.Failure.missing
                 }
-                try Task.checkCancellation()
-                guard operationID == operation else { return }
-                usesStandardRecognition = options.provider == .parakeet && !useParakeet
-                let engine: any SpeechRecognitionEngine =
-                    useParakeet ? ParakeetSpeechEngine() : AppleSpeechEngine(language: options.language)
                 self.engine = engine
                 // Start capturing before dictionary/model preparation can delay the first words.
                 try beginRecording()
@@ -749,7 +758,7 @@ final class DictationController: NSObject, ObservableObject {
 
 private enum DictationError: LocalizedError {
     case microphoneDenied, languageUnavailable, recordingFailed, noSpeech
-    case emptyRecording, processingTimedOut, preparationTimedOut
+    case emptyRecording, processingTimedOut, preparationTimedOut, cloudNotReady
     var errorDescription: String? {
         switch self {
         case .microphoneDenied: "Bitte erlaube Flype den Mikrofonzugriff in den Systemeinstellungen."
@@ -764,6 +773,8 @@ private enum DictationError: LocalizedError {
             "Die Spracherkennung hat nicht rechtzeitig geantwortet. Bitte starte eine neue Aufnahme."
         case .preparationTimedOut:
             "Die Vorbereitung dauert zu lange. Prüfe deine Verbindung für den Modelldownload und versuche es erneut."
+        case .cloudNotReady:
+            "Cloud-Spracherkennung benötigt ein Konto und deine Zustimmung in Flype."
         }
     }
 }

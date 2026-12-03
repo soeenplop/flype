@@ -1,6 +1,5 @@
 import AVFoundation
 import FlypeCore
-import FlypeSpeech
 import Foundation
 import Speech
 
@@ -91,19 +90,85 @@ actor AppleSpeechEngine: SpeechRecognitionEngine {
         await current?.cancelAndFinishNow()
     }
 }
-actor ParakeetSpeechEngine: SpeechRecognitionEngine {
-    static let runtime = ParakeetRuntime()
+
+/// Transcribes audio through Flype's cloud-transcribe Edge Function (OpenAI gpt-4o-transcribe).
+/// Runs in both the main apps and the iOS keyboard extension using the shared Keychain session.
+actor CloudSpeechEngine: SpeechRecognitionEngine {
+    private let language: FlypeLanguage
+    private let api: SupabaseAPI
+    private let tokenProvider: @Sendable () async throws -> String
+
+    init(
+        language: FlypeLanguage = .de,
+        api: SupabaseAPI = SupabaseAPI(),
+        tokenProvider: @escaping @Sendable () async throws -> String = {
+            try await CloudSessionVault.validAccessToken()
+        }
+    ) {
+        self.language = language
+        self.api = api
+        self.tokenProvider = tokenProvider
+    }
+
     func prepare() async throws {
-        let directory = try await ParakeetModelStore.shared.installedDirectory()
-        try await Self.runtime.prepare(directory: directory)
+        _ = try await tokenProvider()
+        await api.warmTranscribe()
     }
-    func transcribe(file: URL) async throws -> String { try await Self.runtime.transcribe(file: file) }
+
+    func transcribe(file: URL) async throws -> String {
+        let token = try await tokenProvider()
+        try Task.checkCancellation()
+        let (audio, filename, mimeType, duration) = try Self.prepareAudioPayload(from: file)
+        guard duration >= 0.3, audio.count > 100 else { throw RecognitionError.noSpeech }
+        try Task.checkCancellation()
+        return try await api.transcribeDictation(
+            token: token, audio: audio, filename: filename, mimeType: mimeType,
+            language: language, duration: duration)
+    }
+
     func cancel() async {
-        // Cancellation propagates through the task; results are operation-ID guarded.
+        // Cancellation propagates through the Swift task.
     }
-    static func unload() async throws { try await runtime.unload() }
+
+    private static func prepareAudioPayload(from file: URL) throws -> (Data, String, String, TimeInterval) {
+        let source = try AVAudioFile(forReading: file)
+        let format = source.processingFormat
+        let duration = format.sampleRate > 0 ? Double(source.length) / format.sampleRate : 0
+        if file.pathExtension.lowercased() == "m4a" {
+            return (try Data(contentsOf: file), "dictation.m4a", "audio/mp4", duration)
+        }
+        let encodedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("flype-upload-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: encodedURL) }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: Int(format.channelCount),
+            AVEncoderBitRateKey: 48_000,
+        ]
+        do {
+            let writer = try AVAudioFile(
+                forWriting: encodedURL, settings: settings,
+                commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192) else {
+                throw RecognitionError.unavailable
+            }
+            while source.framePosition < source.length {
+                try source.read(into: buffer)
+                if buffer.frameLength == 0 { break }
+                try writer.write(from: buffer)
+            }
+        }
+        return (try Data(contentsOf: encodedURL), "dictation.m4a", "audio/mp4", duration)
+    }
 }
+
 enum RecognitionError: LocalizedError {
-    case unavailable
-    var errorDescription: String? { "Das ausgewählte lokale Sprachmodell ist momentan nicht verfügbar." }
+    case unavailable, noSpeech
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: "Das ausgewählte lokale Sprachmodell ist momentan nicht verfügbar."
+        case .noSpeech: "Keine Sprache erkannt."
+        }
+    }
 }

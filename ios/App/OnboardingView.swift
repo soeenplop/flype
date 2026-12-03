@@ -18,7 +18,9 @@ struct OnboardingView: View {
     @State private var keyboardDetected = false
     @State private var sawPracticeResult = false
     @State private var practiceBaseline = ""
-    @AppStorage("speechProvider") private var provider = SpeechProvider.parakeet.rawValue
+    @State private var practiceObservation: SessionSignalObservation?
+    @AppStorage("speechProvider", store: FlypePreferences.defaults) private var provider = SpeechProvider
+        .platformDefault.rawValue
     @AppStorage("interfaceLanguage", store: FlypePreferences.defaults) private var interfaceLanguage = "system"
     @FocusState private var practiceFocused: Bool
     @ScaledMetric private var instructionBadgeSize = 28.0
@@ -104,8 +106,15 @@ struct OnboardingView: View {
             }
         }
         .task(id: step) {
-            guard step == .practice else { return }
+            guard step == .practice else {
+                practiceObservation = nil
+                return
+            }
             practiceStarted = Date()
+            practiceObservation = SessionSignal.practiceInserted.observe {
+                if !state.progress.dictationTestSucceeded { state.progress.dictationTestSucceeded = true }
+            }
+            defer { practiceObservation = nil }
             while !Task.isCancelled {
                 if let seen = try? VoiceSessionStore.shared().lastKeyboardSeen(),
                     OnboardingProgress.keyboardWasSeen(seen, since: practiceStarted)
@@ -227,7 +236,7 @@ struct OnboardingView: View {
                         "Öffne die Flype-Tastatur. Tippe auf das Mikrofon neben der Leertaste, sprich einen Satz und stoppe die Aufnahme."
                     )
                     hint(
-                        "Beim ersten Start öffnet sich Flype kurz. Kehre gegebenenfalls zum Textfeld zurück. Weitere Transkriptionen startest du direkt in der Tastatur.",
+                        "Sprich direkt in deiner App. Nur für Parakeet öffnet sich Flype kurz.",
                         symbol: "info.circle")
                 } else {
                     instruction(
