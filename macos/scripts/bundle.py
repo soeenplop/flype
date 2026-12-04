@@ -10,7 +10,9 @@ bundle = Path(os.environ.get("FLYPE_APP_PATH", "build/macos/Flype.app")) / "Cont
 info = {
     "CFBundleDevelopmentRegion": "de", "CFBundleLocalizations": ["de", "en", "fr", "it", "es", "nl"],
     "CFBundleIdentifier": signing["macOSBundleID"], "CFBundleName": "Flype", "CFBundleDisplayName": "Flype",
-    "CFBundleIconFile": "Flype.icns", "CFBundleExecutable": "Flype", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "1",
+    "CFBundleIconFile": "Flype.icns", "CFBundleExecutable": "Flype", "CFBundlePackageType": "APPL",
+    "CFBundleShortVersionString": os.environ.get("FLYPE_VERSION", "1.0.0"),
+    "CFBundleVersion": os.environ.get("FLYPE_BUILD_NUMBER", "1"),
     "LSMinimumSystemVersion": "26.0", "NSMicrophoneUsageDescription": "Flype nimmt deine Stimme auf, wenn du eine Transkription startest.",
     "CFBundleURLTypes": [{"CFBundleURLName": "one.binda.flype.mac.auth", "CFBundleURLSchemes": ["flype-mac"]}],
     "NSPrincipalClass": "NSApplication", "ITSAppUsesNonExemptEncryption": False,
