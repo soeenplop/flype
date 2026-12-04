@@ -18,16 +18,16 @@ concurrency:
 jobs:
   upload:
     name: Build & Upload iOS to TestFlight
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
-      - name: Select Xcode 26
+      - name: Select Xcode 27
         run: |
-          XCODE=$(ls -d /Applications/Xcode_26*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)
+          XCODE=$(ls -d /Applications/Xcode_27*.app /Applications/Xcode.app 2>/dev/null | sort -V | tail -n 1)
           if [ -z "$XCODE" ]; then
-            echo "Xcode 26 not found on runner" >&2
+            echo "Xcode 27 not found on runner" >&2
             ls -la /Applications
             exit 1
           fi
