@@ -28,7 +28,7 @@ jobs:
   release:
     name: Build, Notarize & Publish macOS Release
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
@@ -162,22 +162,7 @@ jobs:
           NOTARY_ZIP="$RUNNER_TEMP/Flype-app-notarize.zip"
           ditto -c -k --keepParent "$APP" "$NOTARY_ZIP"
 
-          xcrun notarytool submit "$NOTARY_ZIP" \
-            --key "$ASC_KEY_PATH" \
-            --key-id "$KEY_ID" \
-            --issuer "$ISSUER_ID" \
-            --wait \
-            --output-format json | tee "$RUNNER_TEMP/notary-app.json"
-
-          STATUS=$(python3 -c 'import json; print(json.load(open("'"$RUNNER_TEMP/notary-app.json"'")).get("status", ""))')
-          SUBMISSION_ID=$(python3 -c 'import json; print(json.load(open("'"$RUNNER_TEMP/notary-app.json"'")).get("id", ""))')
-          if [ "$STATUS" != "Accepted" ]; then
-            echo "App notarization failed with status: $STATUS" >&2
-            if [ -n "$SUBMISSION_ID" ]; then
-              xcrun notarytool log "$SUBMISSION_ID" --key "$ASC_KEY_PATH" --key-id "$KEY_ID" --issuer "$ISSUER_ID" >&2 || true
-            fi
-            exit 1
-          fi
+          macos/scripts/notarize.sh "$NOTARY_ZIP" app
 
           xcrun stapler staple "$APP"
           xcrun stapler validate "$APP"
@@ -213,22 +198,7 @@ jobs:
             --sign "$SIGN_IDENTITY" \
             "$DMG_PATH"
 
-          xcrun notarytool submit "$DMG_PATH" \
-            --key "$ASC_KEY_PATH" \
-            --key-id "$KEY_ID" \
-            --issuer "$ISSUER_ID" \
-            --wait \
-            --output-format json | tee "$RUNNER_TEMP/notary-dmg.json"
-
-          STATUS=$(python3 -c 'import json; print(json.load(open("'"$RUNNER_TEMP/notary-dmg.json"'")).get("status", ""))')
-          SUBMISSION_ID=$(python3 -c 'import json; print(json.load(open("'"$RUNNER_TEMP/notary-dmg.json"'")).get("id", ""))')
-          if [ "$STATUS" != "Accepted" ]; then
-            echo "DMG notarization failed with status: $STATUS" >&2
-            if [ -n "$SUBMISSION_ID" ]; then
-              xcrun notarytool log "$SUBMISSION_ID" --key "$ASC_KEY_PATH" --key-id "$KEY_ID" --issuer "$ISSUER_ID" >&2 || true
-            fi
-            exit 1
-          fi
+          macos/scripts/notarize.sh "$DMG_PATH" dmg
 
           xcrun stapler staple "$DMG_PATH"
           xcrun stapler validate "$DMG_PATH"
