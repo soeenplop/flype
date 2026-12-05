@@ -243,7 +243,7 @@ jobs:
               --target "${GITHUB_SHA}" \
               --title "Flype ${RELEASE_TAG}" \
               --notes-file "$NOTES_FILE" \
-              "${EXTRA_ARGS[@]}"
+              ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
           fi
 
       - name: Clean up signing files
