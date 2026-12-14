@@ -149,6 +149,14 @@ final class SwipeDecoderTests: XCTestCase {
         XCTAssertEqual(candidates(idealPath("has"), list: list, previous: "der").first, "Hass")
     }
 
+    func testWarpingAllowsALateTurnButKeepsEndpointsFixed() {
+        let x: [Double] = [0, 1, 2, 2, 1, 0]
+        let y = [Double](repeating: 0, count: x.count)
+        XCTAssertEqual(SwipeDecoder.alignmentGain(x, y, x, y, pitch: 1), 0)
+        XCTAssertGreaterThan(SwipeDecoder.alignmentGain(x, y, [0, 1, 1, 2, 1, 0], y, pitch: 1), 0)
+        XCTAssertEqual(SwipeDecoder.alignmentGain(x, y, [0, 1, 2, 2, 1, 1], y, pitch: 1), 0)
+    }
+
     func testSlowingDownOnAnIntermediateKey() {
         let list = CombinedWordList(data: Data(" word=ad,f=110\n word=asd,f=100\n".utf8))
         let path = idealPath("asd", spacing: 35)

@@ -16,8 +16,8 @@ final class KeyboardSwipeGesture: UIGestureRecognizer, UIGestureRecognizerDelega
 
     private var tracked: UITouch?
     private var startKey: KeyboardKeyButton?
-    private var points: [CGPoint] = []
-    private var times: [TimeInterval] = []
+    private(set) var points: [CGPoint] = []
+    private(set) var times: [TimeInterval] = []
 
     init() {
         super.init(target: nil, action: nil)

@@ -27,6 +27,7 @@ public enum SwipeDecoder {
 
     struct Weights: Sendable {
         var shape = 8.0
+        var warpFraction = 0.5
         var pass = 1.0
         var frequency = 0.02
         var nextWord = 0.6
@@ -132,6 +133,7 @@ public enum SwipeDecoder {
 
         list.withBytes { bytes in
             for (first, group) in list.groups {
+                if Task.isCancelled { return }
                 guard let firstKey = map.key(forScalarValue: first), startKeys[firstKey] else { continue }
                 for entry in group {
                     let best = weights.frequency * Double(entry.frequency)
@@ -146,6 +148,7 @@ public enum SwipeDecoder {
                 }
             }
         }
+        guard !Task.isCancelled else { return [] }
         for personal in personalWords {
             let bytes = Array(personal.utf8)
             let length = bytes.withUnsafeBytes { map.decode($0, from: 0, to: $0.count, into: &word) }
@@ -157,12 +160,20 @@ public enum SwipeDecoder {
         return finish(
             shortlist, list: list, previousWord: previousWord, casing: casing, limit: limit,
             nextWordWeight: weights.nextWord, preferences: preferences
-        )
+        ) { spelling in
+            let bytes = Array(spelling.utf8)
+            guard let length = bytes.withUnsafeBytes({ map.decode($0, from: 0, to: $0.count, into: &word) })
+            else { return 0 }
+            let centers = word.prefix(length).map { CGPoint(x: map.x[$0], y: map.y[$0]) }
+            let target = resample(centers)
+            let gain = alignmentGain(pathX, pathY, target.x, target.y, pitch: pitch)
+            return weights.shape * weights.warpFraction * gain
+        }
     }
 
     private static func finish(
         _ shortlist: [Candidate], list: CombinedWordList, previousWord: String?, casing: SwipeCasing, limit: Int,
-        nextWordWeight: Double, preferences: [(String, String)]
+        nextWordWeight: Double, preferences: [(String, String)], alignment: (String) -> Double
     ) -> [String] {
         let expected = previousWord.map { list.nextWords(after: $0) } ?? [:]
         var ranked =
@@ -182,6 +193,10 @@ public enum SwipeDecoder {
             .sorted { $0.score > $1.score }
         // Motion can reorder the three suggestions, but cannot crowd out a plausible alternative.
         let end = min(3, ranked.count)
+        for i in 0..<end {
+            let gain = alignment(ranked[i].word)
+            ranked[i].score += gain
+        }
         ranked[..<end].sort { $0.score - $0.motion > $1.score - $1.motion }
         if !preferences.isEmpty, let winner = ranked.first?.word.lowercased() {
             let votes = preferences.filter { $0.0 == winner }.map { $0.1 }
@@ -199,6 +214,30 @@ public enum SwipeDecoder {
             if words.count == limit { break }
         }
         return words
+    }
+
+    /// Banded dynamic time warping. Refund part of the shape cost when turns occur slightly
+    /// earlier or later than expected. Both endpoints stay fixed and the diagonal is always available.
+    static func alignmentGain(_ x: [Double], _ y: [Double], _ tx: [Double], _ ty: [Double], pitch: Double) -> Double {
+        let n = x.count
+        guard n > 0, y.count == n, tx.count == n, ty.count == n, pitch > 0 else { return 0 }
+        var previous = Array(repeating: Double.infinity, count: n + 1)
+        var current = previous
+        previous[0] = 0
+        var diagonal = 0.0
+        for i in 1...n {
+            diagonal += squared(x[i - 1] - tx[i - 1], y[i - 1] - ty[i - 1])
+            let start = max(1, i - 3)
+            let end = min(n, i + 3)
+            current[start - 1] = .infinity
+            if end < n { current[end + 1] = .infinity }
+            for j in start...end {
+                let cost = squared(x[i - 1] - tx[j - 1], y[i - 1] - ty[j - 1])
+                current[j] = cost + min(previous[j - 1], previous[j], current[j - 1])
+            }
+            swap(&previous, &current)
+        }
+        return max(0, diagonal - previous[n]) / Double(n) / (pitch * pitch)
     }
 
     /// Look half a key either side of each turn. A pause can also mark a letter on a straight segment.
