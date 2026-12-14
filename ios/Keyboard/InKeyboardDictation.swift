@@ -649,7 +649,8 @@ private final class WebAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegat
           const found = inputs.find((device) => /iphone|ipad|built-in/i.test(device.label));
           return found ? found.deviceId : null;
         }
-        async function flypeStart() {
+        let startupTimer = null;
+        async function flypeStart(retried = false) {
           flypeStop();
           const mine = generation;
           let media = null, audio = null;
@@ -665,10 +666,18 @@ private final class WebAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegat
               if (!current()) return release(media);
             }
             audio = new AudioContext();
-            await audio.resume();
-            if (!current()) { release(media); return audio.close(); }
             stream = media;
             context = audio;
+            // WebKit can resume without delivering input, or send only digital zeros.
+            // Reopen once before Swift's five-second fallback. Stop owns pending audio too.
+            let started = false;
+            if (!retried) {
+              startupTimer = setTimeout(() => {
+                if (current() && !started) flypeStart(true);
+              }, 1500);
+            }
+            await audio.resume();
+            if (!current()) return;
             source = audio.createMediaStreamSource(media);
             processor = audio.createScriptProcessor(2048, 1, 1);
             processor.onaudioprocess = (event) => {
@@ -679,6 +688,12 @@ private final class WebAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegat
                 const sample = Math.max(-1, Math.min(1, input[i]));
                 pcm[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
               }
+              if (!started) {
+                if (!pcm.some(sample => sample !== 0)) return;
+                started = true;
+                clearTimeout(startupTimer);
+                post({ type: "started", rate: audio.sampleRate });
+              }
               const bytes = new Uint8Array(pcm.buffer);
               let binary = "";
               for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
@@ -686,7 +701,6 @@ private final class WebAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegat
             };
             source.connect(processor);
             processor.connect(audio.destination);
-            post({ type: "started", rate: audio.sampleRate });
           } catch (error) {
             if (!current()) { release(media); if (audio) audio.close().catch(() => {}); return; }
             flypeStop();
@@ -697,6 +711,7 @@ private final class WebAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegat
         }
         function flypeStop() {
           generation++;
+          clearTimeout(startupTimer);
           try { if (processor) processor.disconnect(); if (source) source.disconnect(); } catch (e) {}
           release(stream);
           if (context) context.close().catch(() => {});
