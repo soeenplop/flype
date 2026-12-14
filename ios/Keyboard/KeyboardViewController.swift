@@ -1469,7 +1469,8 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
                 guard let self, self.currentDocumentID == documentID, self.language == language,
-                    self.effectiveVoiceSession?.phase != .recording, !self.suggestionsExcluded
+                    self.hasFullAccess == personal, self.effectiveVoiceSession?.phase != .recording,
+                    !self.suggestionsExcluded
                 else { return }
                 let points = self.swipeGesture.points
                 guard points.count != count else { continue }
@@ -1479,7 +1480,8 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
                     previousWord: input.previous.isEmpty ? nil : input.previous, casing: input.casing,
                     usePersonalWords: personal, times: self.swipeGesture.times)
                 guard !Task.isCancelled, self.currentDocumentID == documentID, self.language == language,
-                    self.effectiveVoiceSession?.phase != .recording, !self.suggestionsExcluded
+                    self.hasFullAccess == personal, self.effectiveVoiceSession?.phase != .recording,
+                    !self.suggestionsExcluded
                 else { return }
                 if words != self.displayedSuggestions { self.renderSuggestions(words) }
             }
@@ -1491,6 +1493,8 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         task.cancel()
         swipePreviewTask = nil
         suggestionBar.isUserInteractionEnabled = true
+        // A cancelled or unmatched swipe needs fresh suggestions even when the text is unchanged.
+        lastSuggestionContext = nil
         renderSuggestions([])
     }
 
@@ -1520,7 +1524,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
                 usePersonalWords: usePersonalWords, times: times)
             // The user can type, move the cursor or switch fields while the worker runs.
             guard let self, !Task.isCancelled, self.isVisible, self.language == language,
-                self.currentDocumentID == documentID,
+                self.currentDocumentID == documentID, self.hasFullAccess == usePersonalWords,
                 (self.textDocumentProxy.documentContextBeforeInput ?? "") == before
             else { return }
             guard let word = words.first else {
