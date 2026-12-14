@@ -7,6 +7,11 @@ public struct SwipeKeyLayout: Equatable, Sendable {
     /// Distance between the centers of two neighboring keys.
     public let keyPitch: Double
 
+    /// Leave room for the keyboard's 18-point long-press tolerance on narrow layouts.
+    public static func startDistance(keyPitch: Double) -> Double {
+        max(20, 0.65 * keyPitch)
+    }
+
     public init(keys: [String: CGPoint], keyPitch: Double) {
         self.keys = keys
         self.keyPitch = keyPitch

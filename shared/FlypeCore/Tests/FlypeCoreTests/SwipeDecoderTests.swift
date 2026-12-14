@@ -63,12 +63,13 @@ final class SwipeDecoderTests: XCTestCase {
 
     /// A rough human stroke: corners are cut and the whole line sits off-center and wanders slowly.
     private func sloppyPath(
-        _ word: String, on layout: SwipeKeyLayout = SwipeDecoderTests.layout, random: inout SeededRandom, amount: Double
+        _ word: String, on layout: SwipeKeyLayout = SwipeDecoderTests.layout, random: inout SeededRandom,
+        amount: Double, smoothing: Int = 3
     ) -> [CGPoint] {
         let ideal = idealPath(word, on: layout)
         guard ideal.count > 2 else { return ideal }
         let smoothed = ideal.indices.map { index -> CGPoint in
-            let window = ideal[max(0, index - 3)...min(ideal.count - 1, index + 3)]
+            let window = ideal[max(0, index - smoothing)...min(ideal.count - 1, index + smoothing)]
             return CGPoint(
                 x: window.map(\.x).reduce(0, +) / CGFloat(window.count),
                 y: window.map(\.y).reduce(0, +) / CGFloat(window.count))
@@ -472,6 +473,47 @@ final class SwipeDecoderTests: XCTestCase {
             if results.contains(word.lowercased()) { topThree += 1 }
         }
         return (first, topThree)
+    }
+
+    func testCalibrationRequiresConsistentOffsetsAndLimitsTheShift() throws {
+        let path = idealPath("zu")
+        let shifted = path.map { CGPoint(x: $0.x + 14, y: $0.y) }
+        let offset = try XCTUnwrap(SwipeTypingEngine.offset(for: "zu", path: shifted, layout: Self.layout))
+        let three = Array(repeating: offset, count: 3)
+        XCTAssertEqual(SwipeTypingEngine.calibrated(shifted, offsets: three, pitch: 35), shifted)
+        XCTAssertEqual(SwipeTypingEngine.calibrated(shifted, offsets: three + [.zero], pitch: 35), shifted)
+        let adjusted = SwipeTypingEngine.calibrated(shifted, offsets: three + [offset], pitch: 35)
+        XCTAssertEqual(adjusted[0].x, shifted[0].x - 8.75, accuracy: 0.001)
+        XCTAssertNil(SwipeTypingEngine.offset(for: "zu", path: [shifted[0], path.last!], layout: Self.layout))
+        XCTAssertGreaterThan(SwipeKeyLayout.startDistance(keyPitch: 25), 18)
+    }
+
+    func testShortGermanSwipes() throws {
+        let list = try realList()
+        var random = SeededRandom(seed: 29)
+        var first = 0
+        var recognized = 0
+        for word in ["zu", "im", "in", "am", "er", "es", "du", "so", "um", "ja", "an", "da", "wo", "ab", "ob"] {
+            for amount in [3.0, 6, 9] {
+                let path = sloppyPath(word, random: &random, amount: amount, smoothing: 1)
+                let start = try XCTUnwrap(path.first)
+                guard
+                    path.contains(where: {
+                        hypot($0.x - start.x, $0.y - start.y)
+                            >= SwipeKeyLayout.startDistance(keyPitch: Self.layout.keyPitch)
+                    })
+                else {
+                    print("Missed gesture", word)
+                    continue
+                }
+                recognized += 1
+                let result = candidates(path, list: list)
+                if result.first?.lowercased() == word { first += 1 } else { print("Short miss", word, result) }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(recognized, 43)
+        XCTAssertGreaterThanOrEqual(first, 42)
+        print("Short gestures: \(recognized) recognized, \(first) first of 45")
     }
 
     func testGermanSwipeBenchmark() throws {

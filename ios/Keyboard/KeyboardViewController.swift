@@ -1389,7 +1389,10 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     private func configureSwipeTyping() {
         view.layer.addSublayer(swipeTrail.layer)
         swipeGesture.canStart = { [weak self] key in self?.canStartSwipe(on: key) ?? false }
-        swipeGesture.startDistance = { [weak self] in 0.8 * (self?.swipeKeyPitch ?? 35) }
+        swipeGesture.startDistance = { [weak self] in
+            let pitch: CGFloat = self?.swipeKeyPitch ?? 35
+            return CGFloat(SwipeKeyLayout.startDistance(keyPitch: Double(pitch)))
+        }
         swipeGesture.onBegin = { [weak self] points in
             guard let self else { return }
             hideKeyPreview()
@@ -2006,7 +2009,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         {
             Task { [swipeEngine] in
                 await swipeEngine.prefer(
-                    selection.word, over: swipe.word, language: swipe.language)
+                    selection.word, over: swipe.word, language: swipe.language, path: swipe.path, layout: swipe.layout)
             }
         }
         if !context.suffix.isEmpty { textDocumentProxy.adjustTextPosition(byCharacterOffset: context.suffix.count) }
