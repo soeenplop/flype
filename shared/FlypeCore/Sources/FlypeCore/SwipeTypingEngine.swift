@@ -8,6 +8,25 @@ public actor SwipeTypingEngine {
     private let learning: @Sendable () -> WordLearningStore?
     private var loaded: (language: FlypeLanguage, list: CombinedWordList)?
 
+    // Session only. Reversing a correction cancels the last vote for the opposite choice.
+    private var choices: [(language: FlypeLanguage, rejected: String, chosen: String)] = []
+
+    public func prefer(
+        _ word: String, over original: String, language: FlypeLanguage
+    ) {
+        let chosen = word.lowercased()
+        let rejected = original.lowercased()
+        guard chosen != rejected else { return }
+        if let index = choices.lastIndex(where: {
+            $0.language == language && $0.rejected == chosen && $0.chosen == rejected
+        }) {
+            choices.remove(at: index)
+        } else {
+            choices.append((language, rejected, chosen))
+            if choices.count > 64 { choices.removeFirst() }
+        }
+    }
+
     public init(
         locate: @escaping @Sendable (FlypeLanguage) -> URL?,
         dictionary: @escaping @Sendable () -> PersonalDictionaryStore? = { try? .shared() },
@@ -32,12 +51,14 @@ public actor SwipeTypingEngine {
 
     public func candidates(
         path: [CGPoint], layout: SwipeKeyLayout, language: FlypeLanguage,
-        previousWord: String?, casing: SwipeCasing, usePersonalWords: Bool, limit: Int = 3
+        previousWord: String?, casing: SwipeCasing, usePersonalWords: Bool, limit: Int = 3, times: [TimeInterval] = []
     ) -> [String] {
         guard prepare(language), let list = loaded?.list else { return [] }
-        return SwipeDecoder.candidates(
+        let votes = usePersonalWords ? choices.filter { $0.language == language } : []
+        return SwipeDecoder.rank(
             path: path, layout: layout, list: list, personalWords: usePersonalWords ? personalWords() : [],
-            previousWord: previousWord, casing: casing, limit: limit)
+            previousWord: previousWord, casing: casing, limit: limit, weights: .init(), times: times,
+            preferences: votes.map { ($0.rejected, $0.chosen) })
     }
 
     /// Counts a corrected word, and adds it to the personal dictionary once it was corrected the same way twice.

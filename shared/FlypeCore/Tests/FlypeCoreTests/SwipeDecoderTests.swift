@@ -136,6 +136,54 @@ final class SwipeDecoderTests: XCTestCase {
         XCTAssertEqual(candidates(path, list: list, previous: "der").first, "Hass")
     }
 
+    func testFirstBigramOutranksThirdOnIdenticalPaths() {
+        let list = CombinedWordList(
+            data: Data(
+                """
+                 word=der,f=200
+                  bigram=Hass,f=1
+                  bigram=Has,f=3
+                 word=Has,f=110
+                 word=Hass,f=100
+                """.utf8))
+        XCTAssertEqual(candidates(idealPath("has"), list: list, previous: "der").first, "Hass")
+    }
+
+    func testSlowingDownOnAnIntermediateKey() {
+        let list = CombinedWordList(data: Data(" word=ad,f=110\n word=asd,f=100\n".utf8))
+        let path = idealPath("asd", spacing: 35)
+        func first(_ times: [Double]) -> String? {
+            SwipeDecoder.rank(
+                path: path, layout: Self.layout, list: list, previousWord: nil,
+                casing: .asListed, limit: 3, weights: .init(), times: times
+            ).first
+        }
+        XCTAssertEqual(first([0, 0.03, 0.06]), "ad")
+        XCTAssertEqual(first([0, 0.15, 0.30]), "asd")
+        XCTAssertEqual(first([0, 0.15]), "ad")
+    }
+
+    func testSwipeChoicesAreLanguageSpecificAndReversible() async throws {
+        let engine = try engine(store: temporaryStore(), list: " word=das,f=110\n word=dass,f=100\n")
+        let path = idealPath("das")
+        func first(_ language: FlypeLanguage, personal: Bool = true) async -> String? {
+            await engine.candidates(
+                path: path, layout: Self.layout, language: language, previousWord: nil,
+                casing: .asListed, usePersonalWords: personal
+            ).first
+        }
+        await engine.prefer("Dass", over: "Das", language: .de)
+        let preferred = await first(.de)
+        let disabled = await first(.de, personal: false)
+        let english = await first(.en)
+        XCTAssertEqual(preferred, "dass")
+        XCTAssertEqual(disabled, "das")
+        XCTAssertEqual(english, "das")
+        await engine.prefer("das", over: "dass", language: .de)
+        let reversed = await first(.de)
+        XCTAssertEqual(reversed, "das")
+    }
+
     func testLettersWithoutTheirOwnKeyUseTheirBaseLetter() {
         XCTAssertEqual(candidates(idealPath("maß"), list: sampleList).first, "Maß")
     }
@@ -416,6 +464,36 @@ final class SwipeDecoderTests: XCTestCase {
             if results.contains(word.lowercased()) { topThree += 1 }
         }
         return (first, topThree)
+    }
+
+    func testGermanSwipeBenchmark() throws {
+        let list = try realList()
+        let words = [
+            "ich", "du", "wir", "mir", "mit", "das", "dass", "ist", "im", "zu", "es", "so", "ein", "eine", "einen",
+            "heute", "morgen", "später", "gleich", "komme", "bin", "geht", "danke", "bitte", "guten", "schön",
+            "schon", "nach", "Hause", "Arbeit", "Wochenende", "vielleicht", "natürlich", "schreiben", "unterwegs",
+            "Nachricht", "zusammen",
+        ]
+        var random = SeededRandom(seed: 712)
+        var durations = [Double]()
+        var first = 0
+        var three = 0
+        for amount in [4.0, 8, 12] {
+            for word in words {
+                let path = sloppyPath(word, random: &random, amount: amount)
+                let start = ProcessInfo.processInfo.systemUptime
+                let results = candidates(path, list: list)
+                durations.append(ProcessInfo.processInfo.systemUptime - start)
+                let rank = results.firstIndex { $0.lowercased() == word.lowercased() }
+                if rank == 0 { first += 1 }
+                if rank != nil { three += 1 }
+            }
+        }
+        // Preserve the original decoder's baseline on the same seeded gestures.
+        XCTAssertGreaterThanOrEqual(first, 88)
+        XCTAssertGreaterThanOrEqual(three, 108)
+        let p95 = durations.sorted()[Int(ceil(Double(durations.count) * 0.95)) - 1]
+        print("German benchmark: first \(first), top three \(three) of \(durations.count), p95 \(p95 * 1000) ms")
     }
 
     func testRealListDecodesWithinATypingPause() throws {

@@ -1397,9 +1397,9 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             swipeTrail.show(points, color: .tintColor)
         }
         swipeGesture.onChange = { [weak self] points in self?.swipeTrail.show(points, color: .tintColor) }
-        swipeGesture.onEnd = { [weak self] points in
+        swipeGesture.onEnd = { [weak self] points, times in
             self?.swipeTrail.fadeOut()
-            self?.finishSwipe(points)
+            self?.finishSwipe(points, times: times)
         }
         swipeGesture.onCancel = { [weak self] in
             self?.swipeTrail.hide()
@@ -1434,7 +1434,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         swipeTrail.hide()
     }
 
-    private func finishSwipe(_ points: [CGPoint]) {
+    private func finishSwipe(_ points: [CGPoint], times: [TimeInterval]) {
         finishCorrection(verifyingText: true)
         finishTypedWord(verifyingText: true)
         guard let documentID = currentDocumentID else { return }
@@ -1455,7 +1455,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             let words = await swipeEngine.candidates(
                 path: points, layout: layout, language: language,
                 previousWord: previousWord.isEmpty ? nil : previousWord, casing: casing,
-                usePersonalWords: usePersonalWords)
+                usePersonalWords: usePersonalWords, times: times)
             // The user can type, move the cursor or switch fields while the worker runs.
             guard let self, !Task.isCancelled, self.isVisible, self.language == language,
                 self.currentDocumentID == documentID,
@@ -1942,6 +1942,14 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             return
         }
         let context = selection.context
+        if hasFullAccess, !suggestionsExcluded, let swipe = currentSwipe(),
+            context.prefix == swipe.word, context.suffix.isEmpty
+        {
+            Task { [swipeEngine] in
+                await swipeEngine.prefer(
+                    selection.word, over: swipe.word, language: swipe.language)
+            }
+        }
         if !context.suffix.isEmpty { textDocumentProxy.adjustTextPosition(byCharacterOffset: context.suffix.count) }
         for _ in 0..<context.replacementCount { textDocumentProxy.deleteBackward() }
         lastSwipe = nil
