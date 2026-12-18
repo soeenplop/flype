@@ -7,6 +7,11 @@ public struct SwipeKeyLayout: Equatable, Sendable {
     /// Distance between the centers of two neighboring keys.
     public let keyPitch: Double
 
+    /// Leave room for the keyboard's 18-point long-press tolerance on narrow layouts.
+    public static func startDistance(keyPitch: Double) -> Double {
+        max(20, 0.65 * keyPitch)
+    }
+
     public init(keys: [String: CGPoint], keyPitch: Double) {
         self.keys = keys
         self.keyPitch = keyPitch
@@ -27,6 +32,7 @@ public enum SwipeDecoder {
 
     struct Weights: Sendable {
         var shape = 8.0
+        var warpFraction = 0.5
         var pass = 1.0
         var frequency = 0.02
         var nextWord = 0.6
@@ -45,6 +51,7 @@ public enum SwipeDecoder {
     private struct Candidate {
         let source: Source
         let score: Double
+        let motionPenalty: Double
     }
 
     public static func candidates(
@@ -79,7 +86,8 @@ public enum SwipeDecoder {
 
     static func rank(
         path: [CGPoint], layout: SwipeKeyLayout, list: CombinedWordList, personalWords: [String] = [],
-        previousWord: String?, casing: SwipeCasing, limit: Int, weights: Weights
+        previousWord: String?, casing: SwipeCasing, limit: Int, weights: Weights,
+        times: [TimeInterval] = [], preferences: [(String, String)] = []
     ) -> [String] {
         guard path.count >= 2, limit > 0, layout.keyPitch > 0, path.allSatisfy({ $0.x.isFinite && $0.y.isFinite })
         else { return [] }
@@ -90,13 +98,14 @@ public enum SwipeDecoder {
         let endKeys = map.keys(near: pathX[sampleCount - 1], pathY[sampleCount - 1], within: endRadius * pitch)
         guard startKeys.contains(true), endKeys.contains(true) else { return [] }
 
+        let anchors = motionAnchors(path, times: times, pitch: pitch)
         var shortlist: [Candidate] = []
         shortlist.reserveCapacity(shortlistSize + 1)
         var word = [Int](repeating: 0, count: 64)
         var ideal = (x: [Double](repeating: 0, count: 64), y: [Double](repeating: 0, count: 64))
         var passCosts = [Double](repeating: 0, count: sampleCount)
 
-        func score(length: Int, frequency: Double, innerCapital: Bool) -> Double? {
+        func score(length: Int, frequency: Double, innerCapital: Bool) -> (base: Double, motion: Double)? {
             guard endKeys[word[length - 1]],
                 let pass = passCost(word, length, map, pathX, pathY, radius: passRadius * pitch, costs: &passCosts)
             else { return nil }
@@ -105,19 +114,31 @@ public enum SwipeDecoder {
                 ideal.y[index] = map.y[word[index]]
             }
             let shape = shapeCost(pathX, pathY, ideal.x, ideal.y, length, pitch: pitch)
+            var penalty = 0.0
+            for point in anchors {
+                var nearest = pitch * pitch
+                for i in 0..<length {
+                    nearest = min(nearest, squared(point.x - ideal.x[i], point.y - ideal.y[i]))
+                }
+                penalty += nearest / (pitch * pitch)
+            }
             let capital = innerCapital ? weights.innerCapital : 0
-            return weights.frequency * frequency - weights.shape * shape - weights.pass * pass / (pitch * pitch)
+            let base =
+                weights.frequency * frequency - weights.shape * shape - weights.pass * pass / (pitch * pitch)
                 - capital
+            return (base, penalty / Double(max(1, anchors.count)))
         }
-        func keep(_ source: Source, score: Double) {
+        func keep(_ source: Source, score value: (base: Double, motion: Double)) {
+            let score = value.base
             if shortlist.count == shortlistSize, let worst = shortlist.last, score <= worst.score { return }
             let position = shortlist.firstIndex { $0.score < score } ?? shortlist.count
-            shortlist.insert(Candidate(source: source, score: score), at: position)
+            shortlist.insert(Candidate(source: source, score: score, motionPenalty: value.motion), at: position)
             if shortlist.count > shortlistSize { shortlist.removeLast() }
         }
 
         list.withBytes { bytes in
             for (first, group) in list.groups {
+                if Task.isCancelled { return }
                 guard let firstKey = map.key(forScalarValue: first), startKeys[firstKey] else { continue }
                 for entry in group {
                     let best = weights.frequency * Double(entry.frequency)
@@ -132,6 +153,7 @@ public enum SwipeDecoder {
                 }
             }
         }
+        guard !Task.isCancelled else { return [] }
         for personal in personalWords {
             let bytes = Array(personal.utf8)
             let length = bytes.withUnsafeBytes { map.decode($0, from: 0, to: $0.count, into: &word) }
@@ -142,25 +164,54 @@ public enum SwipeDecoder {
         }
         return finish(
             shortlist, list: list, previousWord: previousWord, casing: casing, limit: limit,
-            nextWordWeight: weights.nextWord)
+            nextWordWeight: weights.nextWord, preferences: preferences
+        ) { spelling in
+            let bytes = Array(spelling.utf8)
+            guard let length = bytes.withUnsafeBytes({ map.decode($0, from: 0, to: $0.count, into: &word) })
+            else { return 0 }
+            let centers = word.prefix(length).map { CGPoint(x: map.x[$0], y: map.y[$0]) }
+            let target = resample(centers)
+            let gain = alignmentGain(pathX, pathY, target.x, target.y, pitch: pitch)
+            return weights.shape * weights.warpFraction * gain
+        }
     }
 
     private static func finish(
         _ shortlist: [Candidate], list: CombinedWordList, previousWord: String?, casing: SwipeCasing, limit: Int,
-        nextWordWeight: Double
+        nextWordWeight: Double, preferences: [(String, String)], alignment: (String) -> Double
     ) -> [String] {
         let expected = previousWord.map { list.nextWords(after: $0) } ?? [:]
-        let ranked =
-            shortlist.map { candidate -> (word: String, score: Double) in
+        var ranked =
+            shortlist.map { candidate -> (word: String, score: Double, motion: Double) in
                 let word: String
                 switch candidate.source {
                 case .listed(let entry): word = list.word(entry)
                 case .personal(let value): word = value
                 }
-                let bonus = expected[word.lowercased()].map { _ in nextWordWeight } ?? 0
-                return (word, candidate.score + bonus)
+                let bonus =
+                    expected[word.lowercased()].map { rank in
+                        // Bundled dictionaries number suggestions from 1 (best) to 3.
+                        nextWordWeight * (rank == 1 ? 1.5 : rank == 2 ? 1 : 0.5)
+                    } ?? 0
+                return (word, candidate.score + bonus, candidate.motionPenalty)
             }
             .sorted { $0.score > $1.score }
+        // Motion can reorder the three suggestions, but cannot crowd out a plausible alternative.
+        let end = min(3, ranked.count)
+        for i in 0..<end {
+            let gain = alignment(ranked[i].word)
+            ranked[i].score += gain
+        }
+        ranked[..<end].sort { $0.score - $0.motion > $1.score - $1.motion }
+        if !preferences.isEmpty, let winner = ranked.first?.word.lowercased() {
+            let votes = preferences.filter { $0.0 == winner }.map { $0.1 }
+            for i in 0..<end {
+                let key = ranked[i].word.lowercased()
+                let count = votes.filter { $0 == key }.count
+                ranked[i].score += 0.35 * Double(min(count, 3))
+            }
+            ranked[..<end].sort { $0.score - $0.motion > $1.score - $1.motion }
+        }
         var words: [String] = []
         for candidate in ranked {
             let value = apply(casing, to: candidate.word)
@@ -168,6 +219,60 @@ public enum SwipeDecoder {
             if words.count == limit { break }
         }
         return words
+    }
+
+    /// Banded dynamic time warping. Refund part of the shape cost when turns occur slightly
+    /// earlier or later than expected. Both endpoints stay fixed and the diagonal is always available.
+    static func alignmentGain(_ x: [Double], _ y: [Double], _ tx: [Double], _ ty: [Double], pitch: Double) -> Double {
+        let n = x.count
+        guard n > 0, y.count == n, tx.count == n, ty.count == n, pitch > 0 else { return 0 }
+        var previous = Array(repeating: Double.infinity, count: n + 1)
+        var current = previous
+        previous[0] = 0
+        var diagonal = 0.0
+        for i in 1...n {
+            diagonal += squared(x[i - 1] - tx[i - 1], y[i - 1] - ty[i - 1])
+            let start = max(1, i - 3)
+            let end = min(n, i + 3)
+            current[start - 1] = .infinity
+            if end < n { current[end + 1] = .infinity }
+            for j in start...end {
+                let cost = squared(x[i - 1] - tx[j - 1], y[i - 1] - ty[j - 1])
+                current[j] = cost + min(previous[j - 1], previous[j], current[j - 1])
+            }
+            swap(&previous, &current)
+        }
+        return max(0, diagonal - previous[n]) / Double(n) / (pitch * pitch)
+    }
+
+    /// Look half a key either side of each turn. A pause can also mark a letter on a straight segment.
+    private static func motionAnchors(_ path: [CGPoint], times: [TimeInterval], pitch: Double) -> [CGPoint] {
+        let timed = times.count == path.count && zip(times, times.dropFirst()).allSatisfy { $0 <= $1 }
+        var anchors: [CGPoint] = []
+        var left = 0
+        var right = 0
+        let radius = pitch * 0.5
+        func distance(_ a: CGPoint, _ b: CGPoint) -> Double { hypot(a.x - b.x, a.y - b.y) }
+        for i in path.indices.dropFirst().dropLast() {
+            let p = path[i]
+            while left + 1 < i && distance(path[left + 1], p) >= radius { left += 1 }
+            right = max(i + 1, right)
+            while right < path.count - 1 && distance(path[right], p) < radius { right += 1 }
+            let a = path[left]
+            let b = path[right]
+            let incoming = distance(a, p)
+            let outgoing = distance(p, b)
+            guard incoming >= radius, outgoing >= radius else { continue }
+            let dot = (p.x - a.x) * (b.x - p.x) + (p.y - a.y) * (b.y - p.y)
+            let slow = timed && times[right] - times[left] > 0.12 * (incoming + outgoing) / pitch
+            if dot < 0.25 * incoming * outgoing || slow,
+                anchors.last.map({ distance($0, p) >= radius }) ?? true
+            {
+                anchors.append(p)
+                if anchors.count == 12 { break }
+            }
+        }
+        return anchors
     }
 
     private static func polylineLength(_ xs: [Double], _ ys: [Double], _ count: Int) -> Double {

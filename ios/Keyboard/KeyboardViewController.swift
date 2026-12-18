@@ -70,6 +70,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         Bundle.main.url(forResource: "main_\(language.rawValue)", withExtension: "combined")
     }
     private var swipeTask: Task<Void, Never>?
+    private var swipePreviewTask: Task<Void, Never>?
     private var swipeAvailable = false
     /// The last swiped word, while the cursor still sits right behind it.
     private struct SwipeInsertion {
@@ -1388,20 +1389,26 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     private func configureSwipeTyping() {
         view.layer.addSublayer(swipeTrail.layer)
         swipeGesture.canStart = { [weak self] key in self?.canStartSwipe(on: key) ?? false }
-        swipeGesture.startDistance = { [weak self] in 0.8 * (self?.swipeKeyPitch ?? 35) }
+        swipeGesture.startDistance = { [weak self] in
+            let pitch: CGFloat = self?.swipeKeyPitch ?? 35
+            return CGFloat(SwipeKeyLayout.startDistance(keyPitch: Double(pitch)))
+        }
         swipeGesture.onBegin = { [weak self] points in
             guard let self else { return }
             hideKeyPreview()
             swipeTask?.cancel()
             cancelSuggestions()
+            beginSwipePreview()
             swipeTrail.show(points, color: .tintColor)
         }
         swipeGesture.onChange = { [weak self] points in self?.swipeTrail.show(points, color: .tintColor) }
-        swipeGesture.onEnd = { [weak self] points in
+        swipeGesture.onEnd = { [weak self] points, times in
+            self?.endSwipePreview()
             self?.swipeTrail.fadeOut()
-            self?.finishSwipe(points)
+            self?.finishSwipe(points, times: times)
         }
         swipeGesture.onCancel = { [weak self] in
+            self?.endSwipePreview()
             self?.swipeTrail.hide()
             self?.scheduleSuggestions()
         }
@@ -1429,36 +1436,95 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         return key.bounds.width + 6
     }
 
-    private func cancelSwipe() {
-        swipeTask?.cancel()
-        swipeTrail.hide()
-    }
-
-    private func finishSwipe(_ points: [CGPoint]) {
-        finishCorrection(verifyingText: true)
-        finishTypedWord(verifyingText: true)
-        guard let documentID = currentDocumentID else { return }
-        let before = textDocumentProxy.documentContextBeforeInput ?? ""
-        let after = textDocumentProxy.documentContextAfterInput ?? ""
+    private func swipeInput(before: String, after: String) -> (
+        layout: SwipeKeyLayout, casing: SwipeCasing, previous: String
+    ) {
         let keys = Dictionary(
             letterKeys.map { key, character in
                 (character, key.convert(CGPoint(x: key.bounds.midX, y: key.bounds.midY), to: view))
             }, uniquingKeysWith: { first, _ in first })
         let layout = SwipeKeyLayout(keys: keys, keyPitch: Double(swipeKeyPitch))
         let casing: SwipeCasing = capsLock ? .allCaps : (uppercase ? .capitalized : .asListed)
-        let language = language
         let previous = WordSuggestionContext(before: before, after: after)
         let previousWord = previous.prefix.isEmpty ? previous.precedingWord : previous.word
+        return (layout, casing, previousWord)
+    }
+
+    private func beginSwipePreview() {
+        endSwipePreview()
+        guard !suggestionsExcluded, !suggestionTouchActive, effectiveVoiceSession?.phase != .recording,
+            let documentID = currentDocumentID
+        else { return }
+        let input = swipeInput(
+            before: textDocumentProxy.documentContextBeforeInput ?? "",
+            after: textDocumentProxy.documentContextAfterInput ?? "")
+        let language = language
+        let personal = hasFullAccess
+        renderSuggestions([])
+        suggestionBar.isUserInteractionEnabled = false
+        // Only one decode in flight. Read the newest samples after each pause instead of queuing moves.
+        swipePreviewTask = Task { [weak self, swipeEngine] in
+            defer { if !Task.isCancelled { self?.endSwipePreview() } }
+            var count = 0
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                guard let self, self.currentDocumentID == documentID, self.language == language,
+                    self.hasFullAccess == personal, self.effectiveVoiceSession?.phase != .recording,
+                    !self.suggestionsExcluded
+                else { return }
+                let points = self.swipeGesture.points
+                guard points.count != count else { continue }
+                count = points.count
+                let words = await swipeEngine.candidates(
+                    path: points, layout: input.layout, language: language,
+                    previousWord: input.previous.isEmpty ? nil : input.previous, casing: input.casing,
+                    usePersonalWords: personal, times: self.swipeGesture.times)
+                guard !Task.isCancelled, self.currentDocumentID == documentID, self.language == language,
+                    self.hasFullAccess == personal, self.effectiveVoiceSession?.phase != .recording,
+                    !self.suggestionsExcluded
+                else { return }
+                if words != self.displayedSuggestions { self.renderSuggestions(words) }
+            }
+        }
+    }
+
+    private func endSwipePreview() {
+        guard let task = swipePreviewTask else { return }
+        task.cancel()
+        swipePreviewTask = nil
+        suggestionBar.isUserInteractionEnabled = true
+        // A cancelled or unmatched swipe needs fresh suggestions even when the text is unchanged.
+        lastSuggestionContext = nil
+        renderSuggestions([])
+    }
+
+    private func cancelSwipe() {
+        endSwipePreview()
+        swipeTask?.cancel()
+        swipeTrail.hide()
+    }
+
+    private func finishSwipe(_ points: [CGPoint], times: [TimeInterval]) {
+        finishCorrection(verifyingText: true)
+        finishTypedWord(verifyingText: true)
+        guard let documentID = currentDocumentID else { return }
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let after = textDocumentProxy.documentContextAfterInput ?? ""
+        let input = swipeInput(before: before, after: after)
+        let layout = input.layout
+        let casing = input.casing
+        let language = language
+        let previousWord = input.previous
         let usePersonalWords = hasFullAccess
         swipeTask?.cancel()
         swipeTask = Task { [weak self, swipeEngine] in
             let words = await swipeEngine.candidates(
                 path: points, layout: layout, language: language,
                 previousWord: previousWord.isEmpty ? nil : previousWord, casing: casing,
-                usePersonalWords: usePersonalWords)
+                usePersonalWords: usePersonalWords, times: times)
             // The user can type, move the cursor or switch fields while the worker runs.
             guard let self, !Task.isCancelled, self.isVisible, self.language == language,
-                self.currentDocumentID == documentID,
+                self.currentDocumentID == documentID, self.hasFullAccess == usePersonalWords,
                 (self.textDocumentProxy.documentContextBeforeInput ?? "") == before
             else { return }
             guard let word = words.first else {
@@ -1818,7 +1884,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     }
 
     private func scheduleSuggestions() {
-        guard !suggestionTouchActive else { return }
+        guard swipePreviewTask == nil, !suggestionTouchActive else { return }
         guard isVisible else {
             cancelSuggestions()
             renderSuggestions([])
@@ -1942,6 +2008,14 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             return
         }
         let context = selection.context
+        if hasFullAccess, !suggestionsExcluded, let swipe = currentSwipe(),
+            context.prefix == swipe.word, context.suffix.isEmpty
+        {
+            Task { [swipeEngine] in
+                await swipeEngine.prefer(
+                    selection.word, over: swipe.word, language: swipe.language, path: swipe.path, layout: swipe.layout)
+            }
+        }
         if !context.suffix.isEmpty { textDocumentProxy.adjustTextPosition(byCharacterOffset: context.suffix.count) }
         for _ in 0..<context.replacementCount { textDocumentProxy.deleteBackward() }
         lastSwipe = nil

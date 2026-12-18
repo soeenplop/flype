@@ -11,12 +11,13 @@ final class KeyboardSwipeGesture: UIGestureRecognizer, UIGestureRecognizerDelega
     var startDistance: () -> CGFloat = { 28 }
     var onBegin: (([CGPoint]) -> Void)?
     var onChange: (([CGPoint]) -> Void)?
-    var onEnd: (([CGPoint]) -> Void)?
+    var onEnd: (([CGPoint], [TimeInterval]) -> Void)?
     var onCancel: (() -> Void)?
 
     private var tracked: UITouch?
     private var startKey: KeyboardKeyButton?
-    private var points: [CGPoint] = []
+    private(set) var points: [CGPoint] = []
+    private(set) var times: [TimeInterval] = []
 
     init() {
         super.init(target: nil, action: nil)
@@ -45,11 +46,15 @@ final class KeyboardSwipeGesture: UIGestureRecognizer, UIGestureRecognizerDelega
         tracked = touch
         startKey = key
         points = [touch.location(in: view)]
+        times = [touch.timestamp]
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let tracked, touches.contains(tracked) else { return }
-        for touch in event.coalescedTouches(for: tracked) ?? [tracked] { points.append(touch.location(in: view)) }
+        for touch in event.coalescedTouches(for: tracked) ?? [tracked] {
+            points.append(touch.location(in: view))
+            times.append(touch.timestamp)
+        }
         guard state == .possible else {
             state = .changed
             onChange?(points)
@@ -70,8 +75,9 @@ final class KeyboardSwipeGesture: UIGestureRecognizer, UIGestureRecognizerDelega
         guard let tracked, touches.contains(tracked) else { return }
         if state == .began || state == .changed {
             points.append(tracked.location(in: view))
+            times.append(tracked.timestamp)
             state = .ended
-            onEnd?(points)
+            onEnd?(points, times)
         } else {
             state = .failed
         }
@@ -92,6 +98,7 @@ final class KeyboardSwipeGesture: UIGestureRecognizer, UIGestureRecognizerDelega
         tracked = nil
         startKey = nil
         points = []
+        times = []
     }
 
     func gestureRecognizer(

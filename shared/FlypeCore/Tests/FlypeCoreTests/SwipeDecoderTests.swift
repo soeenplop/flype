@@ -63,12 +63,13 @@ final class SwipeDecoderTests: XCTestCase {
 
     /// A rough human stroke: corners are cut and the whole line sits off-center and wanders slowly.
     private func sloppyPath(
-        _ word: String, on layout: SwipeKeyLayout = SwipeDecoderTests.layout, random: inout SeededRandom, amount: Double
+        _ word: String, on layout: SwipeKeyLayout = SwipeDecoderTests.layout, random: inout SeededRandom,
+        amount: Double, smoothing: Int = 3
     ) -> [CGPoint] {
         let ideal = idealPath(word, on: layout)
         guard ideal.count > 2 else { return ideal }
         let smoothed = ideal.indices.map { index -> CGPoint in
-            let window = ideal[max(0, index - 3)...min(ideal.count - 1, index + 3)]
+            let window = ideal[max(0, index - smoothing)...min(ideal.count - 1, index + smoothing)]
             return CGPoint(
                 x: window.map(\.x).reduce(0, +) / CGFloat(window.count),
                 y: window.map(\.y).reduce(0, +) / CGFloat(window.count))
@@ -134,6 +135,62 @@ final class SwipeDecoderTests: XCTestCase {
         let path = idealPath("has")
         XCTAssertEqual(candidates(path, list: list).first, "Has")
         XCTAssertEqual(candidates(path, list: list, previous: "der").first, "Hass")
+    }
+
+    func testFirstBigramOutranksThirdOnIdenticalPaths() {
+        let list = CombinedWordList(
+            data: Data(
+                """
+                 word=der,f=200
+                  bigram=Hass,f=1
+                  bigram=Has,f=3
+                 word=Has,f=110
+                 word=Hass,f=100
+                """.utf8))
+        XCTAssertEqual(candidates(idealPath("has"), list: list, previous: "der").first, "Hass")
+    }
+
+    func testWarpingAllowsALateTurnButKeepsEndpointsFixed() {
+        let x: [Double] = [0, 1, 2, 2, 1, 0]
+        let y = [Double](repeating: 0, count: x.count)
+        XCTAssertEqual(SwipeDecoder.alignmentGain(x, y, x, y, pitch: 1), 0)
+        XCTAssertGreaterThan(SwipeDecoder.alignmentGain(x, y, [0, 1, 1, 2, 1, 0], y, pitch: 1), 0)
+        XCTAssertEqual(SwipeDecoder.alignmentGain(x, y, [0, 1, 2, 2, 1, 1], y, pitch: 1), 0)
+    }
+
+    func testSlowingDownOnAnIntermediateKey() {
+        let list = CombinedWordList(data: Data(" word=ad,f=110\n word=asd,f=100\n".utf8))
+        let path = idealPath("asd", spacing: 35)
+        func first(_ times: [Double]) -> String? {
+            SwipeDecoder.rank(
+                path: path, layout: Self.layout, list: list, previousWord: nil,
+                casing: .asListed, limit: 3, weights: .init(), times: times
+            ).first
+        }
+        XCTAssertEqual(first([0, 0.03, 0.06]), "ad")
+        XCTAssertEqual(first([0, 0.15, 0.30]), "asd")
+        XCTAssertEqual(first([0, 0.15]), "ad")
+    }
+
+    func testSwipeChoicesAreLanguageSpecificAndReversible() async throws {
+        let engine = try engine(store: temporaryStore(), list: " word=das,f=110\n word=dass,f=100\n")
+        let path = idealPath("das")
+        func first(_ language: FlypeLanguage, personal: Bool = true) async -> String? {
+            await engine.candidates(
+                path: path, layout: Self.layout, language: language, previousWord: nil,
+                casing: .asListed, usePersonalWords: personal
+            ).first
+        }
+        await engine.prefer("Dass", over: "Das", language: .de)
+        let preferred = await first(.de)
+        let disabled = await first(.de, personal: false)
+        let english = await first(.en)
+        XCTAssertEqual(preferred, "dass")
+        XCTAssertEqual(disabled, "das")
+        XCTAssertEqual(english, "das")
+        await engine.prefer("das", over: "dass", language: .de)
+        let reversed = await first(.de)
+        XCTAssertEqual(reversed, "das")
     }
 
     func testLettersWithoutTheirOwnKeyUseTheirBaseLetter() {
@@ -416,6 +473,77 @@ final class SwipeDecoderTests: XCTestCase {
             if results.contains(word.lowercased()) { topThree += 1 }
         }
         return (first, topThree)
+    }
+
+    func testCalibrationRequiresConsistentOffsetsAndLimitsTheShift() throws {
+        let path = idealPath("zu")
+        let shifted = path.map { CGPoint(x: $0.x + 14, y: $0.y) }
+        let offset = try XCTUnwrap(SwipeTypingEngine.offset(for: "zu", path: shifted, layout: Self.layout))
+        let three = Array(repeating: offset, count: 3)
+        XCTAssertEqual(SwipeTypingEngine.calibrated(shifted, offsets: three, pitch: 35), shifted)
+        XCTAssertEqual(SwipeTypingEngine.calibrated(shifted, offsets: three + [.zero], pitch: 35), shifted)
+        let adjusted = SwipeTypingEngine.calibrated(shifted, offsets: three + [offset], pitch: 35)
+        XCTAssertEqual(adjusted[0].x, shifted[0].x - 8.75, accuracy: 0.001)
+        XCTAssertNil(SwipeTypingEngine.offset(for: "zu", path: [shifted[0], path.last!], layout: Self.layout))
+        XCTAssertGreaterThan(SwipeKeyLayout.startDistance(keyPitch: 25), 18)
+    }
+
+    func testShortGermanSwipes() throws {
+        let list = try realList()
+        var random = SeededRandom(seed: 29)
+        var first = 0
+        var recognized = 0
+        for word in ["zu", "im", "in", "am", "er", "es", "du", "so", "um", "ja", "an", "da", "wo", "ab", "ob"] {
+            for amount in [3.0, 6, 9] {
+                let path = sloppyPath(word, random: &random, amount: amount, smoothing: 1)
+                let start = try XCTUnwrap(path.first)
+                guard
+                    path.contains(where: {
+                        hypot($0.x - start.x, $0.y - start.y)
+                            >= SwipeKeyLayout.startDistance(keyPitch: Self.layout.keyPitch)
+                    })
+                else {
+                    print("Missed gesture", word)
+                    continue
+                }
+                recognized += 1
+                let result = candidates(path, list: list)
+                if result.first?.lowercased() == word { first += 1 } else { print("Short miss", word, result) }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(recognized, 43)
+        XCTAssertGreaterThanOrEqual(first, 42)
+        print("Short gestures: \(recognized) recognized, \(first) first of 45")
+    }
+
+    func testGermanSwipeBenchmark() throws {
+        let list = try realList()
+        let words = [
+            "ich", "du", "wir", "mir", "mit", "das", "dass", "ist", "im", "zu", "es", "so", "ein", "eine", "einen",
+            "heute", "morgen", "später", "gleich", "komme", "bin", "geht", "danke", "bitte", "guten", "schön",
+            "schon", "nach", "Hause", "Arbeit", "Wochenende", "vielleicht", "natürlich", "schreiben", "unterwegs",
+            "Nachricht", "zusammen",
+        ]
+        var random = SeededRandom(seed: 712)
+        var durations = [Double]()
+        var first = 0
+        var three = 0
+        for amount in [4.0, 8, 12] {
+            for word in words {
+                let path = sloppyPath(word, random: &random, amount: amount)
+                let start = ProcessInfo.processInfo.systemUptime
+                let results = candidates(path, list: list)
+                durations.append(ProcessInfo.processInfo.systemUptime - start)
+                let rank = results.firstIndex { $0.lowercased() == word.lowercased() }
+                if rank == 0 { first += 1 }
+                if rank != nil { three += 1 }
+            }
+        }
+        // Preserve the original decoder's baseline on the same seeded gestures.
+        XCTAssertGreaterThanOrEqual(first, 88)
+        XCTAssertGreaterThanOrEqual(three, 108)
+        let p95 = durations.sorted()[Int(ceil(Double(durations.count) * 0.95)) - 1]
+        print("German benchmark: first \(first), top three \(three) of \(durations.count), p95 \(p95 * 1000) ms")
     }
 
     func testRealListDecodesWithinATypingPause() throws {
