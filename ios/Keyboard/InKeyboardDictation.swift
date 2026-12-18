@@ -59,6 +59,7 @@ final class InKeyboardDictation {
     private(set) var startFailure: String?
 
     private let sessionID = UUID()
+    private(set) weak var captureContainer: UIView?
     private var capture: WebAudioCapture?
     private var recording: AudioChunkRecording?
     private var mode: CaptureMode = .apple
@@ -143,19 +144,40 @@ final class InKeyboardDictation {
             try Task.checkCancellation()
         }
 
+        captureContainer = container
+        startCapture(request: request, in: container, canRetry: true)
+        notify()
+    }
+
+    private func startCapture(request: UUID, in container: UIView, canRetry: Bool) {
         let capture = self.capture ?? WebAudioCapture()
         self.capture = capture
         capture.attach(to: container)
-        capture.onEvent = { [weak self] event in self?.handle(event, request: request) }
+        capture.onEvent = { [weak self] event in
+            self?.handle(event, request: request, canRetry: canRetry)
+        }
         Self.preferBuiltInMicrophone()
         capture.start()
 
         let timer = Timer(timeInterval: Self.startTimeout, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.failToStart("timed out", request: request) }
+            MainActor.assumeIsolated {
+                self?.recoverStart("timed out", request: request, canRetry: canRetry)
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         startTimer = timer
-        notify()
+    }
+
+    private func recoverStart(_ reason: String, request: UUID, canRetry: Bool) {
+        guard requestID == request, phase == .starting else { return }
+        guard canRetry, let container = captureContainer, container.window != nil else {
+            failToStart(reason, request: request)
+            return
+        }
+        startTimer?.invalidate()
+        capture?.tearDown()
+        capture = nil
+        startCapture(request: request, in: container, canRetry: false)
     }
 
     func stop() {
@@ -211,7 +233,7 @@ final class InKeyboardDictation {
 
     // MARK: - Capture events
 
-    private func handle(_ event: WebAudioCapture.Event, request: UUID) {
+    private func handle(_ event: WebAudioCapture.Event, request: UUID, canRetry: Bool) {
         guard requestID == request else { return }
         switch event {
         case .started(let sampleRate):
@@ -243,14 +265,15 @@ final class InKeyboardDictation {
         case .failed(let message):
             if phase == .starting {
                 if message.hasPrefix("NotAllowedError") { Self.webCaptureRefused = true }
-                failToStart(message, request: request)
+                let transient = message.hasPrefix("AbortError") || message.hasPrefix("NotReadableError")
+                recoverStart(message, request: request, canRetry: canRetry && transient)
             } else if phase == .recording {
                 fail("Die Aufnahme wurde unterbrochen. Bitte versuche es erneut.", request: request)
             }
         case .processTerminated:
             capture = nil
             if phase == .starting {
-                failToStart("WebKit ended", request: request)
+                recoverStart("WebKit ended", request: request, canRetry: canRetry)
             } else if phase == .recording {
                 fail("Die Aufnahme wurde unterbrochen. Bitte versuche es erneut.", request: request)
             }
@@ -384,8 +407,8 @@ final class InKeyboardDictation {
             engine = nil
             Task { await activeEngine.cancel() }
         }
-        capture?.onEvent = nil
-        capture?.stop()
+        capture?.tearDown()
+        capture = nil
         recording?.discard()
         recording = nil
         Self.releaseAudioSession()
@@ -552,6 +575,7 @@ private final class WebAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegat
     private let webView: WKWebView
     private var isLoaded = false
     private var startWhenLoaded = false
+    private var needsLoad = true
 
     override init() {
         let configuration = WKWebViewConfiguration()
@@ -568,8 +592,6 @@ private final class WebAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegat
         webView.accessibilityElementsHidden = true
         // WebKit suspends pages it considers invisible, so the view stays minimally visible.
         webView.alpha = 0.02
-        // getUserMedia needs a secure origin; nothing is fetched over the network.
-        webView.loadHTMLString(Self.page, baseURL: URL(string: "https://keyboard.flype.invalid/"))
     }
 
     func attach(to container: UIView) {
@@ -580,9 +602,14 @@ private final class WebAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegat
     func start() {
         guard isLoaded else {
             startWhenLoaded = true
+            if needsLoad {
+                needsLoad = false
+                // getUserMedia needs a secure origin. Nothing is fetched over the network.
+                webView.loadHTMLString(Self.page, baseURL: URL(string: "https://keyboard.flype.invalid/"))
+            }
             return
         }
-        webView.evaluateJavaScript("flypeStart()")
+        webView.evaluateJavaScript("void flypeStart()")
     }
 
     func stop() {
@@ -618,7 +645,12 @@ private final class WebAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegat
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         isLoaded = false
-        onEvent?(.processTerminated)
+        needsLoad = true
+        // Termination can also happen between recordings, with no listener to discard this view.
+        if let onEvent {
+            tearDown()
+            onEvent(.processTerminated)
+        }
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -658,11 +690,11 @@ private final class WebAudioCapture: NSObject, WKNavigationDelegate, WKUIDelegat
           try {
             media = await navigator.mediaDevices.getUserMedia({ audio: constraints });
             if (!current()) return release(media);
-            const builtIn = await builtInMicrophone();
+            const builtIn = await builtInMicrophone().catch(() => null);
             if (!current()) return release(media);
             if (builtIn && media.getAudioTracks()[0].getSettings().deviceId !== builtIn) {
               release(media);
-              media = await navigator.mediaDevices.getUserMedia({ audio: { ...constraints, deviceId: { exact: builtIn } } });
+              media = await navigator.mediaDevices.getUserMedia({ audio: { ...constraints, deviceId: { ideal: builtIn } } });
               if (!current()) return release(media);
             }
             audio = new AudioContext();

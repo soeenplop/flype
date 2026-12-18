@@ -139,7 +139,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     private var appleSpeechAvailable: Bool?
     private var appleSpeechCheckedLanguage: FlypeLanguage?
     private var inKeyboardFallback = false
-    private var inKeyboardError: (message: String, fallbackURL: URL?)?
+    private var inKeyboardError: (message: String, offerApp: Bool)?
     private var effectiveVoiceSession: VoiceSessionState? { InKeyboardDictation.shared.sessionState ?? voiceSession }
 
     override func loadView() {
@@ -558,7 +558,8 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
         emojiSearchBar.isHidden = !searching
         recordingView.isHidden = !showingOverlay
         if let error = inKeyboardError, showingError {
-            recordingView.showError(error.message, fallbackURL: error.fallbackURL) { [weak self] url in
+            recordingView.showError(error.message, fallbackURL: error.offerApp ? startRequest?.url : nil) {
+                [weak self] url in
                 self?.prepareAppLaunch(url: url) ?? false
             }
         } else if let phase = activeSession?.phase, recording || processing {
@@ -2227,7 +2228,9 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
     }
 
     private func cancelInKeyboardRecordingIfOpen() {
-        guard InKeyboardDictation.shared.isRecordingOrStarting else { return }
+        guard InKeyboardDictation.shared.isRecordingOrStarting,
+            InKeyboardDictation.shared.captureContainer === viewIfLoaded
+        else { return }
         if let requestID = InKeyboardDictation.shared.requestID {
             try? KeyboardInsertionPermitStore.shared().clear(requestID: requestID)
             if insertionPermit?.requestID == requestID { insertionPermit = nil }
@@ -2237,7 +2240,9 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
 
     @objc private func inKeyboardDictationChanged() {
         let inKeyboard = InKeyboardDictation.shared
+        // Multiple controllers may observe the singleton during a keyboard transition.
         if inKeyboard.startFailure != nil {
+            guard isVisible, inKeyboard.captureContainer === viewIfLoaded else { return }
             if let requestID = inKeyboard.requestID {
                 try? KeyboardInsertionPermitStore.shared().clear(requestID: requestID)
                 if insertionPermit?.requestID == requestID { insertionPermit = nil }
@@ -2245,7 +2250,7 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             inKeyboard.clearStartFailure()
             inKeyboardFallback = true
             try? refreshLaunchRequest()
-            inKeyboardError = (L10n.text("Aufnahme direkt in der Tastatur nicht möglich."), startRequest?.url)
+            inKeyboardError = (L10n.text("Aufnahme direkt in der Tastatur nicht möglich."), true)
             updateMicrophone()
             updateAppearance()
             return
@@ -2257,12 +2262,13 @@ final class KeyboardViewController: UIInputViewController, UIInputViewAudioFeedb
             return
         }
         if case .failed(let message) = inKeyboard.phase {
+            guard isVisible else { return }
             if let requestID = inKeyboard.requestID {
                 try? KeyboardInsertionPermitStore.shared().clear(requestID: requestID)
                 if insertionPermit?.requestID == requestID { insertionPermit = nil }
             }
             inKeyboard.clearTerminalState()
-            inKeyboardError = (L10n.text(message), nil)
+            inKeyboardError = (L10n.text(message), false)
             updateMicrophone()
             updateAppearance()
             return
